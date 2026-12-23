@@ -1,7 +1,8 @@
 // Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
 // close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=12';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=13';
+import { primeCachedBlob } from './media-cache.js?v=13';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
@@ -98,8 +99,9 @@ async function decorate(rows) {
 
 async function uploadMedia(blob, name, contentType = 'image/jpeg') {
   const path = `${me.id}/${name}`;
-  chk(await sb.storage.from(BUCKET).upload(path, blob, { contentType, upsert: false }));
+  chk(await sb.storage.from(BUCKET).upload(path, blob, { contentType, cacheControl: '31536000', upsert: false }));
   const { data } = sb.storage.from(BUCKET).getPublicUrl(path);
+  if (contentType.startsWith('image/')) primeCachedBlob(data.publicUrl, blob);
   return { path, url: data.publicUrl };
 }
 
@@ -107,20 +109,41 @@ function requireMe() {
   if (!me) throw new Error('Please log in first.');
 }
 
+// Short 30s in-memory graph caches to eliminate redundant cross-ocean round-trips
+const _graphCache = { uid: null, following: null, muted: null, blocked: null, ts: 0 };
+function invalidateGraphCache() { _graphCache.following = null; _graphCache.muted = null; _graphCache.blocked = null; _graphCache.ts = 0; }
+function ensureGraphUser() {
+  const uid = me?.id || null;
+  if (_graphCache.uid !== uid || (Date.now() - _graphCache.ts) > 30000) {
+    _graphCache.uid = uid;
+    invalidateGraphCache();
+  }
+}
+
 async function getMyFollowingSet() {
   if (!me) return new Set();
+  ensureGraphUser();
+  if (_graphCache.following) return _graphCache.following;
   const rows = chk(await sb.from('follows').select('following_id').eq('follower_id', me.id));
-  return new Set(rows.map(r => r.following_id));
+  _graphCache.following = new Set(rows.map(r => r.following_id));
+  _graphCache.ts = Date.now();
+  return _graphCache.following;
 }
 
 async function getMutedSet() {
   if (!me) return new Set();
+  ensureGraphUser();
+  if (_graphCache.muted) return _graphCache.muted;
   const rows = chk(await sb.from('mutes').select('muted_id').eq('muter_id', me.id));
-  return new Set(rows.map(r => r.muted_id));
+  _graphCache.muted = new Set(rows.map(r => r.muted_id));
+  _graphCache.ts = Date.now();
+  return _graphCache.muted;
 }
 
 async function getBlockedSet() {
   if (!me) return new Set();
+  ensureGraphUser();
+  if (_graphCache.blocked) return _graphCache.blocked;
   const rows = chk(await sb.from('blocks').select('blocker_id, blocked_id')
     .or(`blocker_id.eq.${me.id},blocked_id.eq.${me.id}`));
   const s = new Set();
@@ -128,6 +151,8 @@ async function getBlockedSet() {
     if (r.blocker_id !== me.id) s.add(r.blocker_id);
     if (r.blocked_id !== me.id) s.add(r.blocked_id);
   }
+  _graphCache.blocked = s;
+  _graphCache.ts = Date.now();
   return s;
 }
 
@@ -175,6 +200,7 @@ export const api = {
   async signOut() {
     await sb.auth.signOut();
     me = null;
+    invalidateGraphCache();
   },
 
   async resetPassword(email) {
@@ -264,6 +290,7 @@ export const api = {
     }
     const { error } = await sb.from('follows').insert({ follower_id: me.id, following_id: userId });
     if (error && error.code !== '23505') throw new Error(friendly(error.message));
+    invalidateGraphCache();
     return { status: 'following' };
   },
 
@@ -273,6 +300,7 @@ export const api = {
       sb.from('follows').delete().eq('follower_id', me.id).eq('following_id', userId),
       sb.from('follow_requests').delete().eq('requester_id', me.id).eq('target_id', userId),
     ]);
+    invalidateGraphCache();
   },
 
   async removeFollower(followerId) {
@@ -342,11 +370,13 @@ export const api = {
       sb.from('follow_requests').delete().eq('requester_id', me.id).eq('target_id', userId),
       sb.from('follow_requests').delete().eq('requester_id', userId).eq('target_id', me.id),
     ]);
+    invalidateGraphCache();
   },
 
   async unblockUser(userId) {
     requireMe();
     chk(await sb.from('blocks').delete().eq('blocker_id', me.id).eq('blocked_id', userId));
+    invalidateGraphCache();
   },
 
   async getBlockedUsers() {
@@ -361,11 +391,13 @@ export const api = {
     requireMe();
     const { error } = await sb.from('mutes').insert({ muter_id: me.id, muted_id: userId });
     if (error && error.code !== '23505') throw new Error(friendly(error.message));
+    invalidateGraphCache();
   },
 
   async unmuteUser(userId) {
     requireMe();
     chk(await sb.from('mutes').delete().eq('muter_id', me.id).eq('muted_id', userId));
+    invalidateGraphCache();
   },
 
   async getMutedUsers() {
@@ -378,11 +410,11 @@ export const api = {
 
   async getFeed({ before = null, limit = 15 } = {}) {
     requireMe();
-    const [f, muted] = await Promise.all([
-      sb.from('follows').select('following_id').eq('follower_id', me.id),
+    const [followingSet, muted] = await Promise.all([
+      getMyFollowingSet(),
       getMutedSet(),
     ]);
-    const ids = [me.id, ...chk(f).map(x => x.following_id).filter(id => !muted.has(id))];
+    const ids = [me.id, ...[...followingSet].filter(id => !muted.has(id))];
     let q = sb.from('posts').select(POST_SELECT)
       .in('user_id', ids).eq('is_archived', false)
       .order('created_at', { ascending: false }).limit(limit);

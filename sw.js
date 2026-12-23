@@ -1,11 +1,13 @@
 // Retrogram PWA service worker: fast shell caching for iOS Home Screen launch
-const CACHE = 'retrogram-shell-v12';
+const CACHE = 'retrogram-shell-v13';
+const MEDIA_CACHE = 'retrogram-media-v1';
 const SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/style.css',
   './js/config.js',
+  './js/media-cache.js',
   './js/api.js',
   './js/api-supabase.js',
   './js/api-demo.js',
@@ -25,7 +27,7 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil(
-    caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== MEDIA_CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -34,6 +36,23 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+
+  // Cache-First for immutable Supabase Storage photos (bypasses Supabase "no-cache" header!)
+  if (url.hostname.endsWith('.supabase.co') && url.pathname.includes('/storage/v1/object/public/photos/')) {
+    e.respondWith(
+      caches.open(MEDIA_CACHE).then(cache =>
+        cache.match(req).then(hit => {
+          if (hit) return hit;
+          return fetch(req).then(res => {
+            if (res && res.ok) cache.put(req, res.clone());
+            return res;
+          });
+        })
+      )
+    );
+    return;
+  }
+
   if (url.origin !== location.origin) return;
   // Network-first so updates appear immediately, falling back to cache offline
   e.respondWith(

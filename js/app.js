@@ -1,9 +1,10 @@
-import { api, DEMO } from './api.js?v=12';
-import { APP_NAME, TAGLINE } from './config.js?v=12';
+import { api, DEMO } from './api.js?v=13';
+import { APP_NAME, TAGLINE } from './config.js?v=13';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=12';
+} from './filters.js?v=13';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=13';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -48,8 +49,19 @@ const DEFAULT_AVATAR = 'data:image/svg+xml;utf8,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#d5cbc0"/>' +
   '<circle cx="20" cy="15" r="7" fill="#fffaf3"/><path d="M6 38c1-8 7-12 14-12s13 4 14 12z" fill="#fffaf3"/></svg>');
 
+const BLANK_PX = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+function csrcAttr(url) {
+  if (!url) return `src="${DEFAULT_AVATAR}"`;
+  if (url.startsWith('https://') && url.includes('/storage/v1/object/public/')) {
+    const hit = fastImgSrc(url);
+    if (hit !== url) return `src="${esc(hit)}"`;
+    return `src="${BLANK_PX}" data-csrc="${esc(url)}"`;
+  }
+  return `src="${esc(url)}"`;
+}
+
 const avatar = (u, size = 32) =>
-  `<img class="avatar" width="${size}" height="${size}" src="${esc(u?.avatar_url || DEFAULT_AVATAR)}" alt="">`;
+  `<img class="avatar" width="${size}" height="${size}" ${csrcAttr(u?.avatar_url || DEFAULT_AVATAR)} decoding="async" alt="">`;
 
 const userLink = u => `<a class="uname" href="#/u/${esc(u.username)}">${esc(u.username)}</a>`;
 
@@ -263,7 +275,8 @@ function openConfirm({ title, confirmLabel = 'Confirm', danger = true }) {
 function openLightbox(src) {
   const el = document.createElement('div');
   el.className = 'lightbox';
-  el.innerHTML = `<button class="lightbox-close" aria-label="Close">×</button><img src="${esc(src)}" alt="">`;
+  el.innerHTML = `<button class="lightbox-close" aria-label="Close">×</button><img ${csrcAttr(src)} alt="">`;
+  hydrateCachedImages(el);
   const img = $('img', el);
   const rm = () => el.remove();
   el.addEventListener('click', e => { if (e.target === el || e.target.closest('.lightbox-close')) rm(); });
@@ -380,9 +393,9 @@ async function openAvatarCropper(file, onConfirm) {
   $('#av-zoom', card).addEventListener('input', e => { crop.zoom = +e.target.value; draw(); });
   $('#av-cancel', card).addEventListener('click', closeModal);
   $('#av-use', card).addEventListener('click', async () => {
-    const out = renderSquare(src, 400, 'normal', crop);
-    const blob = await canvasToBlob(out, 0.9);
-    const previewUrl = out.toDataURL('image/jpeg', 0.9);
+    const out = renderSquare(src, 320, 'normal', crop);
+    const blob = await canvasToBlob(out, 0.82);
+    const previewUrl = out.toDataURL('image/jpeg', 0.85);
     closeModal();
     haptic('success');
     onConfirm(blob, previewUrl);
@@ -420,7 +433,7 @@ async function openDmPhotoPreview(file, peerName, onSend) {
   $('#dmp-cancel', card).addEventListener('click', closeModal);
   $('#dmp-send', card).addEventListener('click', async e => {
     const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Sending…';
-    const blob = await canvasToBlob(renderSquare(src, 900, 'normal', crop), 0.88);
+    const blob = await canvasToBlob(renderSquare(src, 800, 'normal', crop), 0.82);
     const caption = $('#dmp-cap', card).value.trim();
     closeModal();
     onSend(blob, caption);
@@ -654,6 +667,7 @@ function openEditPostModal(post, articleEl) {
       if (articleEl) {
         const isFull = location.hash === `#/p/${updated.id}`;
         articleEl.outerHTML = postCard(updated, { full: isFull });
+        hydrateCachedImages($view);
       }
     } catch (err) { toast(err.message); }
   });
@@ -1135,7 +1149,7 @@ function openCreateStoryModal(onCreated) {
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = 'Sharing…';
     try {
-      const blob = await canvasToBlob(renderSquare(src, 1080, filter, crop), 0.9);
+      const blob = await canvasToBlob(renderSquare(src, 960, filter, crop), 0.82);
       await api.createStory({
         blob,
         caption: $('#st-cap', card).value.trim(),
@@ -1246,7 +1260,7 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
         <button type="button" class="sv-close" id="sv-close" aria-label="Close">×</button>
       </div>
       <div class="sv-stage">
-        <img src="${esc(s.image_url)}" alt="">
+        <img ${csrcAttr(s.image_url)} decoding="async" alt="">
         <div class="sv-tap-l" id="sv-prev"></div>
         <div class="sv-tap-r" id="sv-next"></div>
         ${s.caption ? `<div class="sv-caption">${esc(s.caption)}</div>` : ''}
@@ -1266,6 +1280,11 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
           </div>
         `}
       </div>`;
+
+    // Hydrate cached story image & prefetch the next story so tapping forward is 0ms instant!
+    hydrateCachedImages(root);
+    const nextStory = g.stories[sIdx + 1] || groups[gIdx + 1]?.stories?.[0];
+    if (nextStory?.image_url) prefetchUrls([nextStory.image_url]);
 
     // Force bar animation restart
     const activeBar = $('.sv-bar.active', root);
@@ -1594,6 +1613,7 @@ function setCleanup(fn) {
 function paint(token, html) {
   if (token !== current) return false;
   $view.innerHTML = html;
+  hydrateCachedImages($view);
   $view.classList.remove('enter'); void $view.offsetWidth; $view.classList.add('enter');
   return true;
 }
@@ -1778,16 +1798,16 @@ function postCard(p, { full = false } = {}) {
     ? `<span class="post-music">♪ ${esc(p.music.track)}${p.music.artist ? ' — ' + esc(p.music.artist) : ''}</span>` : '';
 
   const mediaHtml = isVideo
-    ? `<video src="${esc(p.video_url)}" poster="${esc(p.image_url)}" playsinline loop muted preload="metadata" style="filter:${esc(filterToCss(p.filter))}"></video>
+    ? `<video src="${esc(p.video_url)}" poster="${esc(fastImgSrc(p.image_url))}" playsinline loop muted preload="metadata" style="filter:${esc(filterToCss(p.filter))}"></video>
        <div class="vid-badge">${ICON.videoCam}<span>${p.duration_sec ? Math.round(p.duration_sec) + 's' : '15s'}</span></div>
        <div class="vid-play-overlay"><span>${ICON.play}</span></div>
        <button class="vid-mute" data-action="mute" aria-label="Toggle sound">${ICON.volOff}</button>`
     : isCarousel
       ? `<div class="carousel-track" data-carousel="1">${p.media_items.map((it, idx) =>
-          `<div class="carousel-slide"><img src="${esc(it.url)}" alt="${esc(p.caption || 'Photo')} (${idx + 1})" loading="lazy"></div>`
+          `<div class="carousel-slide"><img ${csrcAttr(it.url)} alt="${esc(p.caption || 'Photo')} (${idx + 1})" decoding="async" ${idx === 0 ? 'fetchpriority="high"' : ''}></div>`
         ).join('')}</div>
          <div class="carousel-count">1 / ${p.media_items.length}</div>`
-      : `<img src="${esc(p.image_url)}" alt="${esc(p.caption || 'Photo')}" loading="lazy">`;
+      : `<img ${csrcAttr(p.image_url)} alt="${esc(p.caption || 'Photo')}" decoding="async" fetchpriority="high">`;
 
   const musicBtnHtml = p.music && p.music.previewUrl && !isVideo
     ? `<button type="button" class="music-btn" data-action="post-music" data-url="${esc(p.music.previewUrl)}">♪ Play</button>` : '';
@@ -2106,9 +2126,9 @@ $view.addEventListener('click', async e => {
 // ---------------------------------------------------------------
 // Shared UI Fragments
 // ---------------------------------------------------------------
-const grid = posts => `<div class="grid">${posts.map(p =>
+const grid = posts => `<div class="grid">${posts.map((p, idx) =>
   `<a href="#/p/${esc(p.id)}">
-    <img src="${esc(p.image_url)}" alt="" loading="lazy">
+    <img ${csrcAttr(p.image_url)} alt="" decoding="async" ${idx >= 9 ? 'loading="lazy"' : ''}>
     ${p.is_pinned ? `<span class="grid-pin" title="Pinned">${ICON.pinPost}</span>` : ''}
     ${p.media_type === 'video'
       ? `<span class="grid-vid">${ICON.play}</span>`
@@ -2177,14 +2197,30 @@ function wireInlineFollows(root) {
 // Screens: Feed (with Pull-to-Refresh + Load More)
 // ---------------------------------------------------------------
 async function viewFeed(t) {
-  paint(t, feedSkeleton());
   const PAGE = 12;
   const me = api.currentUser();
-  let [posts, storyGroups] = await Promise.all([
-    api.getFeed({ limit: PAGE }),
-    api.getStoriesFeed().catch(() => []),
-  ]);
-  let hasMore = posts.length === PAGE;
+  const FEED_CACHE_KEY = `rg-feed-cache-${DEMO ? 'demo' : me.id}`;
+  let posts = [];
+  let storyGroups = [];
+  let hasMore = false;
+  let hadCache = false;
+
+  try {
+    const raw = localStorage.getItem(FEED_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed?.posts)) {
+        posts = parsed.posts;
+        storyGroups = Array.isArray(parsed.storyGroups) ? parsed.storyGroups : [];
+        hasMore = posts.length === PAGE;
+        hadCache = true;
+      }
+    }
+  } catch {}
+
+  const saveFeedCache = () => {
+    try { localStorage.setItem(FEED_CACHE_KEY, JSON.stringify({ posts: posts.slice(0, PAGE), storyGroups })); } catch {}
+  };
 
   const renderStoriesTray = () => {
     const myGroupIdx = storyGroups.findIndex(g => g.user.id === me.id);
@@ -2195,7 +2231,7 @@ async function viewFeed(t) {
     return `<div class="stories-tray" id="stories-tray">
       <button type="button" class="story-item mine" data-story-mine="1">
         <div class="story-ring ${myRingCls}">
-          <img src="${esc(me.avatar_url || DEFAULT_AVATAR)}" alt="">
+          <img ${csrcAttr(me.avatar_url || DEFAULT_AVATAR)} decoding="async" alt="">
           <span class="story-plus" data-add-story="1" aria-label="Add to story">${ICON.plus}</span>
         </div>
         <span>Your Story</span>
@@ -2205,12 +2241,24 @@ async function viewFeed(t) {
         const cls = g.hasCloseFriends ? 'cf' : g.hasUnseen ? 'unseen' : '';
         return `<button type="button" class="story-item" data-story-idx="${gIdx}">
           <div class="story-ring ${cls}">
-            <img src="${esc(g.user.avatar_url || DEFAULT_AVATAR)}" alt="">
+            <img ${csrcAttr(g.user.avatar_url || DEFAULT_AVATAR)} decoding="async" alt="">
           </div>
           <span>${esc(g.user.username)}</span>
         </button>`;
       }).join('')}
     </div>`;
+  };
+
+  const prefetchFeedMedia = () => {
+    const urls = [];
+    for (const p of posts.slice(0, 6)) {
+      if (p.image_url) urls.push(p.image_url);
+      if (Array.isArray(p.media_items)) p.media_items.forEach(it => it?.url && urls.push(it.url));
+    }
+    for (const g of storyGroups.slice(0, 5)) {
+      if (g.stories?.[0]?.image_url) urls.push(g.stories[0].image_url);
+    }
+    prefetchUrls(urls);
   };
 
   const renderFeed = () => {
@@ -2230,8 +2278,11 @@ async function viewFeed(t) {
       ${hasMore ? '<div class="load-more-wrap"><button class="btn" id="load-more">Load older posts</button></div>' : ''}
     `)) return;
 
+    prefetchFeedMedia();
+
     const refreshStories = async () => {
       storyGroups = await api.getStoriesFeed().catch(() => storyGroups);
+      saveFeedCache();
       if (t === current) renderFeed();
     };
 
@@ -2297,6 +2348,7 @@ async function viewFeed(t) {
             api.getStoriesFeed().catch(() => storyGroups),
           ]);
           hasMore = posts.length === PAGE;
+          saveFeedCache();
           checkActivity(); checkDirectBadge();
           renderFeed();
           toast('Feed refreshed');
@@ -2319,7 +2371,9 @@ async function viewFeed(t) {
         const more = await api.getFeed({ before: last?.created_at, limit: PAGE });
         if (more.length) {
           posts.push(...more);
-          $('#feed-list').insertAdjacentHTML('beforeend', more.map(p => postCard(p)).join(''));
+          const flEl = $('#feed-list');
+          flEl.insertAdjacentHTML('beforeend', more.map(p => postCard(p)).join(''));
+          hydrateCachedImages(flEl);
         }
         hasMore = more.length === PAGE;
         if (!hasMore) btn.parentElement.remove();
@@ -2327,7 +2381,31 @@ async function viewFeed(t) {
       } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = 'Load older posts'; }
     });
   };
-  renderFeed();
+
+  // Paint cached feed IMMEDIATELY in 0ms while refreshing fresh data quietly in background!
+  if (hadCache) {
+    renderFeed();
+    Promise.all([api.getFeed({ limit: PAGE }), api.getStoriesFeed().catch(() => storyGroups)]).then(([freshPosts, freshStories]) => {
+      if (t !== current) return;
+      const oldSig = posts.map(p => `${p.id}:${p.like_count}:${p.comment_count}:${p.caption}`).join('|') + '||' + storyGroups.map(g => `${g.user.id}:${g.stories.length}:${g.hasUnseen}`).join('|');
+      const newSig = freshPosts.map(p => `${p.id}:${p.like_count}:${p.comment_count}:${p.caption}`).join('|') + '||' + freshStories.map(g => `${g.user.id}:${g.stories.length}:${g.hasUnseen}`).join('|');
+      posts = freshPosts;
+      storyGroups = freshStories;
+      hasMore = posts.length === PAGE;
+      saveFeedCache();
+      if (oldSig !== newSig) renderFeed();
+      else prefetchFeedMedia();
+    }).catch(() => {});
+  } else {
+    paint(t, feedSkeleton());
+    [posts, storyGroups] = await Promise.all([
+      api.getFeed({ limit: PAGE }),
+      api.getStoriesFeed().catch(() => []),
+    ]);
+    hasMore = posts.length === PAGE;
+    saveFeedCache();
+    renderFeed();
+  }
 
   // Check gently every 30s if friends shared newer posts while on Home
   const feedPoll = setInterval(async () => {
@@ -2624,24 +2702,28 @@ async function viewProfile(t, username) {
         if (activeTab !== tab || t !== current) return;
         content.innerHTML = posts.length ? grid(posts)
           : `<div class="empty small">${mine ? `<p>Share your first photo or 15s video.</p><p><a class="btn primary" href="#/new">Share now</a></p>` : '<p>No posts yet.</p>'}</div>`;
+        hydrateCachedImages(content);
       } else if (tab === 'feed') {
         const posts = await api.getUserPosts(prof.id, { full: true, limit: 30 });
         if (activeTab !== tab || t !== current) return;
         content.innerHTML = posts.length ? posts.map(p => postCard(p)).join('') : '<div class="empty small"><p>No posts yet.</p></div>';
+        hydrateCachedImages(content);
       } else if (tab === 'places') {
         const places = await api.getUserPlaces(prof.id);
         if (activeTab !== tab || t !== current) return;
         content.innerHTML = places.length
           ? `<div class="list">${places.map(pl => `
               <a class="place-row" href="#/loc/${encodeURIComponent(pl.location)}">
-                <img src="${esc(pl.thumb)}" alt="">
+                <img ${csrcAttr(pl.thumb)} alt="">
                 <span><b>${esc(pl.location)}</b><small>${plural(pl.count, 'photo')}</small></span>
               </a>`).join('')}</div>`
           : '<div class="empty small"><p>No geotagged photos yet.</p></div>';
+        hydrateCachedImages(content);
       } else if (tab === 'tagged') {
         const posts = await api.getTaggedPosts(prof.id);
         if (activeTab !== tab || t !== current) return;
         content.innerHTML = posts.length ? grid(posts) : '<div class="empty small"><p>No tagged photos yet.</p></div>';
+        hydrateCachedImages(content);
       } else if (tab === 'saved') {
         let activeCol = 'All Saved';
         const drawSaved = async col => {
@@ -2653,6 +2735,7 @@ async function viewProfile(t, username) {
               ${collections.map(c => `<button type="button" class="col-pill ${c.name === activeCol ? 'on' : ''}" data-col="${esc(c.name)}">${esc(c.name)} (${c.count})</button>`).join('')}
             </div>` : '';
           content.innerHTML = `${colBar}${posts.length ? grid(posts) : '<div class="empty small"><p>Tap the bookmark icon (or ••• → Save to Collection) on any post to save it here.</p></div>'}`;
+          hydrateCachedImages(content);
           $('#saved-cols', content)?.addEventListener('click', ev => {
             const b = ev.target.closest('[data-col]');
             if (b && b.dataset.col !== activeCol) drawSaved(b.dataset.col);
@@ -2721,7 +2804,7 @@ async function viewActivity(t) {
           : i.type === 'tag' ? `${who} tagged you in a photo.`
           : `${who} started following you.`;
         const right = i.post
-          ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" src="${esc(i.post.image_url)}" alt=""></a>`
+          ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
           : '';
         return `<div class="activity-row">
           <a href="#/u/${esc(i.user.username)}">${avatar(i.user, 36)}</a>
@@ -2729,6 +2812,7 @@ async function viewActivity(t) {
       };
       body.innerHTML = `${reqBanner}<div class="list">${items.length ? items.map(row).join('')
         : '<div class="empty small"><p>When people like, comment, tag you, or follow you, it’ll appear here.</p></div>'}</div>`;
+      hydrateCachedImages(body);
     } else {
       const items = await api.getFollowingActivity();
       if (t !== current || tab !== 'following') return;
@@ -2738,7 +2822,7 @@ async function viewActivity(t) {
           : i.type === 'comment' ? `${who} commented on ${userLink(i.post.user)}’s post: ${richText(i.body)}`
           : `${who} started following ${userLink(i.target)}.`;
         const right = i.post
-          ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" src="${esc(i.post.image_url)}" alt=""></a>`
+          ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
           : '';
         return `<div class="activity-row">
           <a href="#/u/${esc(i.user.username)}">${avatar(i.user, 36)}</a>
@@ -2746,6 +2830,7 @@ async function viewActivity(t) {
       };
       body.innerHTML = `<div class="list">${items.length ? items.map(row).join('')
         : '<div class="empty small"><p>Follow people to see what they like and who they follow here.</p></div>'}</div>`;
+      hydrateCachedImages(body);
     }
   };
 
@@ -2918,10 +3003,10 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, showS
       ? `<div class="dm-sender-lbl">@${esc(m.sender.username)}</div>` : '';
     const shared = m.shared_post ? `
       <a class="dm-shared" href="#/p/${esc(m.shared_post.id)}">
-        <img src="${esc(m.shared_post.image_url)}" alt="">
+        <img ${csrcAttr(m.shared_post.image_url)} decoding="async" alt="">
         <span><b>@${esc(m.shared_post.user?.username || '')}</b> ${esc(m.shared_post.caption || 'View post')}</span>
       </a>` : '';
-    const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" src="${esc(m.image_url)}" alt="Photo">` : '';
+    const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" ${csrcAttr(m.image_url)} decoding="async" alt="Photo">` : '';
     const mediaOnly = !m.body && !quoted && !senderLbl && (!!m.image_url || !!m.shared_post);
     const rx = m.reaction || (m.liked_by_recipient ? '❤️' : '');
     const heart = rx ? `<span class="dm-heart">${esc(rx === '♥' ? '❤️' : rx)}</span>` : '';
@@ -3033,6 +3118,7 @@ async function viewDirectThread(t, otherUserId) {
     return paint(t, '<div class="empty"><h3>User not found</h3></div>');
   }
   $('#top-title').innerHTML = `<a class="top-peer" href="#/u/${esc(peer.username)}">${avatar(peer, 26)}<span>${esc(peer.username)}</span></a>`;
+  hydrateCachedImages($('.topbar'));
   setTopAction('Profile', () => go(`/u/${peer.username}`));
   checkDirectBadge();
   const me = api.currentUser();
@@ -3118,6 +3204,7 @@ async function viewDirectThread(t, otherUserId) {
         const nearBottom = (msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight) < 120;
         messages = fresh.messages;
         msgsEl.innerHTML = renderAllMsgs(messages);
+        hydrateCachedImages(msgsEl);
         if (nearBottom || newLastId !== oldLastId) scrollEnd(true);
         checkDirectBadge();
       }
@@ -3256,6 +3343,7 @@ async function viewDirectThread(t, otherUserId) {
       setReply(null);
       messages.push(m);
       msgsEl.innerHTML = renderAllMsgs(messages, m.id);
+      hydrateCachedImages(msgsEl);
       scrollEnd(true);
     } catch (err) {
       inp.value = body;
@@ -3546,10 +3634,12 @@ async function viewExplore(t) {
       const users = await api.searchUsers(q);
       if (input.value.trim() !== q) return;
       results.innerHTML = users.length ? users.map(u => userRow(u)).join('') : '<div class="empty small"><p>No matching people.</p></div>';
+      hydrateCachedImages(results);
     } else if (searchMode === 'posts') {
       const found = await api.searchPosts(q);
       if (input.value.trim() !== q) return;
       results.innerHTML = found.length ? grid(found) : '<div class="empty small"><p>No matching captions found.</p></div>';
+      hydrateCachedImages(results);
     } else if (searchMode === 'tags') {
       const tags = await api.searchHashtags(q);
       if (input.value.trim() !== q) return;
@@ -4215,12 +4305,12 @@ async function viewNew(t) {
         if (slides.length > 1) {
           mediaBlobs = [];
           for (const sl of slides) {
-            const b = await canvasToBlob(renderSquare(sl.source, 1080, sl.filter, sl.crop, sl.edits), 0.9);
+            const b = await canvasToBlob(renderSquare(sl.source, 960, sl.filter, sl.crop, sl.edits), 0.82);
             mediaBlobs.push({ blob: b, filter: sl.filter });
           }
           blob = mediaBlobs[0].blob;
         } else {
-          blob = await canvasToBlob(renderSquare(source, 1080, filter, crop, edits), 0.9);
+          blob = await canvasToBlob(renderSquare(source, 960, filter, crop, edits), 0.82);
         }
       }
       const locVal = $('#location').value.trim();

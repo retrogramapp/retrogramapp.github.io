@@ -1303,8 +1303,11 @@ body.kb-open .comment-dock { bottom: 0; }
 }
 @keyframes indet { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }
 
-/* Smooth image fade-in */
-.post-img img, .grid img { transition: opacity .22s ease; }
+/* Smooth image fade-in + subtle placeholder shimmer while first-time photo loads */
+.post-img { background: var(--line-soft); }
+.post-img img, .grid img { transition: opacity .2s ease; }
+img[data-csrc] { opacity: .01; }
+img.img-ready { opacity: 1; }
 
 /* Profile Places list */
 .place-row {
