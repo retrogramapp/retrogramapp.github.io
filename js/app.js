@@ -1,9 +1,9 @@
-import { api, DEMO } from './api.js?v=10';
-import { APP_NAME, TAGLINE } from './config.js?v=10';
+import { api, DEMO } from './api.js?v=11';
+import { APP_NAME, TAGLINE } from './config.js?v=11';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=10';
+} from './filters.js?v=11';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -62,6 +62,24 @@ function timeAgo(iso) {
   return `${Math.floor(s / 604800)}w`;
 }
 
+function formatClockTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function formatChatDivider(iso) {
+  const d = new Date(iso);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  const yest = new Date(now); yest.setDate(now.getDate() - 1);
+  const timeStr = formatClockTime(iso);
+  if (sameDay) return `Today ${timeStr}`;
+  if (d.toDateString() === yest.toDateString()) return `Yesterday ${timeStr}`;
+  const diffDays = (now - d) / 86400000;
+  if (diffDays < 6) return `${d.toLocaleDateString([], { weekday: 'short' })} ${timeStr}`;
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${timeStr}`;
+}
+
 // Escapes text, turns @mentions into profile links and #hashtags into hashtag page links.
 function richText(text) {
   return esc(text)
@@ -114,6 +132,10 @@ const ICON = {
   videoCam: '<svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h10A1.5 1.5 0 0 1 16 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 3 17.5v-11zM17 10l4.5-3v10L17 14v-4z"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.6-3.7 2.2-.8-1.3L11.5 11.7V6.5H13v6.1z"/></svg>',
   bubble: '<svg viewBox="0 0 24 24"><path d="M12 3C6.5 3 2 6.6 2 11c0 2.4 1.3 4.5 3.4 6L4.3 21l4.4-2.3c1 .2 2.1.3 3.3.3 5.5 0 10-3.6 10-8s-4.5-8-10-8z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  pinPost: '<svg viewBox="0 0 24 24"><path d="M15.8 3.2 20.8 8.2l-1.5 1.5-1.3-.4-3.7 3.7.8 4.4-1.4 1.4-3.6-3.6-5.2 5.2-1.3-1.3 5.2-5.2-3.6-3.6L6.6 9l4.4.8 3.7-3.7-.4-1.3z"/></svg>',
+  reply: '<svg viewBox="0 0 24 24"><path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/></svg>',
+  chevLeft: '<svg viewBox="0 0 24 24"><path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>',
 };
 
 // ---------------------------------------------------------------
@@ -147,6 +169,32 @@ function closeModal() {
 }
 $modal.addEventListener('click', e => { if (e.target === $modal) closeModal(); });
 
+function bindSheetDrag(sheetEl, onDismiss) {
+  let sy = 0, dy = 0, active = false;
+  sheetEl.addEventListener('touchstart', e => {
+    const grp = e.target.closest('.sheet-group');
+    if (grp && grp.scrollTop > 0) return;
+    sy = e.touches[0].clientY; dy = 0; active = true;
+    sheetEl.style.transition = 'none';
+  }, { passive: true });
+  sheetEl.addEventListener('touchmove', e => {
+    if (!active) return;
+    dy = Math.max(0, e.touches[0].clientY - sy);
+    if (dy > 4) sheetEl.style.transform = `translateY(${dy}px)`;
+  }, { passive: true });
+  sheetEl.addEventListener('touchend', () => {
+    if (!active) return;
+    active = false;
+    sheetEl.style.transition = 'transform .2s cubic-bezier(.22,1,.36,1)';
+    if (dy > 72) {
+      sheetEl.style.transform = 'translateY(110%)';
+      setTimeout(onDismiss, 160);
+    } else {
+      sheetEl.style.transform = '';
+    }
+  }, { passive: true });
+}
+
 function openSheet(title, items, { reactions = null } = {}) {
   $modal.className = 'modal-root';
   const rxHtml = reactions ? `
@@ -155,6 +203,7 @@ function openSheet(title, items, { reactions = null } = {}) {
     </div>` : '';
   $modal.innerHTML = `
     <div class="sheet">
+      <div class="sheet-handle"></div>
       <div class="sheet-group">
         ${title ? `<div class="sheet-title">${esc(title)}</div>` : ''}
         ${rxHtml}
@@ -165,6 +214,7 @@ function openSheet(title, items, { reactions = null } = {}) {
       </div>
     </div>`;
   $modal.hidden = false;
+  bindSheetDrag($('.sheet', $modal), closeModal);
   $modal.querySelectorAll('[data-rx]').forEach(btn => {
     btn.addEventListener('click', () => {
       const em = btn.dataset.rx;
@@ -214,8 +264,27 @@ function openLightbox(src) {
   const el = document.createElement('div');
   el.className = 'lightbox';
   el.innerHTML = `<button class="lightbox-close" aria-label="Close">×</button><img src="${esc(src)}" alt="">`;
+  const img = $('img', el);
   const rm = () => el.remove();
   el.addEventListener('click', e => { if (e.target === el || e.target.closest('.lightbox-close')) rm(); });
+  // Swipe down to dismiss Lightbox smoothly!
+  let sy = 0, dy = 0;
+  el.addEventListener('touchstart', e => { sy = e.touches[0].clientY; dy = 0; img.style.transition = 'none'; }, { passive: true });
+  el.addEventListener('touchmove', e => {
+    dy = Math.max(0, e.touches[0].clientY - sy);
+    if (dy > 6) {
+      img.style.transform = `translateY(${dy}px) scale(${Math.max(0.84, 1 - dy / 800)})`;
+      el.style.background = `rgba(10, 8, 7, ${Math.max(0.15, 0.94 - dy / 340)})`;
+    }
+  }, { passive: true });
+  el.addEventListener('touchend', () => {
+    if (dy > 90) { rm(); }
+    else {
+      img.style.transition = 'transform .2s cubic-bezier(.22,1,.36,1)';
+      img.style.transform = '';
+      el.style.background = '';
+    }
+  }, { passive: true });
   document.body.appendChild(el);
 }
 
@@ -643,7 +712,7 @@ function stopAllMusic() {
   activeAudioUrl = '';
 }
 
-function toggleMusicPreview(url, btn, playingText = '❚❚ Playing', idleText = '♪ Play') {
+function toggleMusicPreview(url, btn, playingHtml = '<span class="eq-bars"><i></i><i></i><i></i></span> Playing', idleText = '♪ Play') {
   if (!url) return toast('No audio preview available for this track.');
   if (activeAudio && activeAudioUrl === url) {
     stopAllMusic();
@@ -658,7 +727,7 @@ function toggleMusicPreview(url, btn, playingText = '❚❚ Playing', idleText =
   activeAudioIdle = idleText;
   if (btn) {
     btn.classList.add('playing');
-    btn.textContent = playingText;
+    btn.innerHTML = playingHtml;
   }
   audio.addEventListener('ended', stopAllMusic);
   audio.addEventListener('error', () => { stopAllMusic(); toast('Couldn’t play song preview.'); });
@@ -943,16 +1012,33 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
   root.className = 'story-viewer';
   document.body.appendChild(root);
 
-  let timer = 0, paused = false;
+  let timer = 0, paused = false, remainingMs = 5500, startedAt = 0;
   const close = () => {
     clearTimeout(timer);
     stopAllMusic();
     root.remove();
   };
 
+  const pauseStory = (hideChrome = false) => {
+    if (paused) return;
+    paused = true;
+    clearTimeout(timer);
+    remainingMs = Math.max(400, remainingMs - (Date.now() - startedAt));
+    root.classList.add(hideChrome ? 'holding' : 'paused');
+  };
+  const resumeStory = () => {
+    if (!paused) return;
+    paused = false;
+    root.classList.remove('holding', 'paused');
+    startedAt = Date.now();
+    timer = setTimeout(() => advance(1), remainingMs);
+  };
+
   const advance = dir => {
     clearTimeout(timer);
     stopAllMusic();
+    paused = false;
+    root.classList.remove('holding', 'paused');
     const g = groups[gIdx];
     if (dir > 0) {
       if (sIdx + 1 < g.stories.length) { sIdx++; render(); }
@@ -967,8 +1053,10 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
 
   const startTimer = () => {
     clearTimeout(timer);
+    remainingMs = 5500;
     if (paused) return;
-    timer = setTimeout(() => advance(1), 5500);
+    startedAt = Date.now();
+    timer = setTimeout(() => advance(1), remainingMs);
   };
 
   const render = () => {
@@ -1031,17 +1119,68 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
 
     $('#sv-close', root).addEventListener('click', close);
     $('#sv-prof', root).addEventListener('click', close);
-    $('#sv-prev', root).addEventListener('click', () => advance(-1));
-    $('#sv-next', root).addEventListener('click', () => advance(1));
+
+    // Gestures on stage: press-and-hold to pause, swipe left/right between friends, swipe down to dismiss, tap edges!
+    const stage = $('.sv-stage', root);
+    let sx = 0, sy = 0, dx = 0, dy = 0, holdT = 0, didHold = false, didDrag = false;
+    stage.addEventListener('pointerdown', e => {
+      sx = e.clientX; sy = e.clientY; dx = 0; dy = 0; didHold = false; didDrag = false;
+      root.style.transition = 'none';
+      holdT = setTimeout(() => { didHold = true; pauseStory(true); }, 200);
+    });
+    stage.addEventListener('pointermove', e => {
+      if (!sx && !sy) return;
+      dx = e.clientX - sx; dy = e.clientY - sy;
+      if (Math.hypot(dx, dy) > 10) {
+        clearTimeout(holdT);
+        didDrag = true;
+      }
+      if (dy > 14 && Math.abs(dy) > Math.abs(dx)) {
+        root.style.transform = `translateY(${dy}px) scale(${Math.max(0.88, 1 - dy / 1100)})`;
+        root.style.opacity = String(Math.max(0.25, 1 - dy / 360));
+      }
+    });
+    const endStage = e => {
+      clearTimeout(holdT);
+      root.style.transition = 'transform .22s cubic-bezier(.22,1,.36,1), opacity .22s ease';
+      if (didHold) {
+        resumeStory();
+        sx = sy = 0;
+        return;
+      }
+      if (dy > 95 && Math.abs(dy) > Math.abs(dx)) {
+        root.style.transform = 'translateY(100%)';
+        root.style.opacity = '0';
+        setTimeout(close, 180);
+        sx = sy = 0;
+        return;
+      }
+      root.style.transform = '';
+      root.style.opacity = '';
+      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy)) {
+        if (dx < 0) {
+          if (gIdx + 1 < groups.length) { gIdx++; sIdx = 0; render(); } else close();
+        } else {
+          if (gIdx > 0) { gIdx--; sIdx = 0; render(); } else render();
+        }
+      } else if (!didDrag && e.type === 'pointerup') {
+        const rect = stage.getBoundingClientRect();
+        if (e.clientX - rect.left < rect.width * 0.34) advance(-1);
+        else advance(1);
+      }
+      sx = sy = 0;
+    };
+    stage.addEventListener('pointerup', endStage);
+    stage.addEventListener('pointercancel', endStage);
 
     const musBtn = $('#sv-mus', root);
     if (musBtn && s.music?.previewUrl) {
-      musBtn.addEventListener('click', () => toggleMusicPreview(s.music.previewUrl, musBtn, `❚❚ ${s.music.track}`, `♪ ${s.music.track}`));
+      musBtn.addEventListener('click', () => toggleMusicPreview(s.music.previewUrl, musBtn, `<span class="eq-bars"><i></i><i></i><i></i></span> ${esc(s.music.track)}`, `♪ ${s.music.track}`));
     }
 
     if (isMine) {
       $('#sv-views', root)?.addEventListener('click', async () => {
-        paused = true; clearTimeout(timer);
+        pauseStory(false);
         const views = await api.getStoryViews(s.id).catch(() => []);
         const card = openModalCard(`
           <h3>Seen by (${views.length})</h3>
@@ -1049,11 +1188,11 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
             ? views.map(v => `<div class="user-row">${avatar(v.user, 34)}<span><b>${esc(v.user.username)}</b><small>${timeAgo(v.viewed_at)}</small></span></div>`).join('')
             : '<div class="empty small"><p>No viewers yet.</p></div>'}</div>
           <div style="margin-top:10px"><button class="btn wide" id="svv-ok">Close</button></div>`);
-        $('#svv-ok', card).addEventListener('click', () => { closeModal(); paused = false; startTimer(); });
+        $('#svv-ok', card).addEventListener('click', () => { closeModal(); resumeStory(); });
       });
 
       $('#sv-add-hl', root)?.addEventListener('click', async () => {
-        paused = true; clearTimeout(timer);
+        pauseStory(false);
         const hls = await api.getHighlights(me.id).catch(() => []);
         const card = openModalCard(`
           <h3>Add to Highlight</h3>
@@ -1074,32 +1213,32 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
           if (!b) return;
           try {
             await api.addStoryToHighlight(b.dataset.hlid, s.id);
-            closeModal(); toast('Added to highlight!'); paused = false; startTimer();
+            closeModal(); toast('Added to highlight!'); resumeStory();
           } catch (err) { toast(err.message); }
         });
-        $('#svhl-cancel', card).addEventListener('click', () => { closeModal(); paused = false; startTimer(); });
+        $('#svhl-cancel', card).addEventListener('click', () => { closeModal(); resumeStory(); });
         $('#svhl-new', card).addEventListener('submit', async ev => {
           ev.preventDefault();
           const title = $('#svhl-title', card).value.trim();
           if (!title) return;
           try {
             await api.createHighlight({ title, storyIds: [s.id], coverUrl: s.image_url });
-            closeModal(); toast(`Highlight "${title}" created!`); paused = false; startTimer();
+            closeModal(); toast(`Highlight "${title}" created!`); resumeStory();
           } catch (err) { toast(err.message); }
         });
       });
 
       $('#sv-del', root)?.addEventListener('click', async () => {
-        paused = true; clearTimeout(timer);
+        pauseStory(false);
         if (isHighlight && highlightId) {
           if (!(await openConfirm({ title: 'Delete this highlight from your profile?', confirmLabel: 'Delete Highlight' }))) {
-            paused = false; startTimer(); return;
+            resumeStory(); return;
           }
           await api.deleteHighlight(highlightId);
           close(); toast('Highlight deleted'); onChange?.();
         } else {
           if (!(await openConfirm({ title: 'Delete this story?', confirmLabel: 'Delete Story' }))) {
-            paused = false; startTimer(); return;
+            resumeStory(); return;
           }
           await api.deleteStory(s.id);
           close(); toast('Story deleted'); onChange?.();
@@ -1107,8 +1246,8 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
       });
     } else {
       const rInp = $('#sv-reply', root);
-      rInp?.addEventListener('focus', () => { paused = true; clearTimeout(timer); });
-      rInp?.addEventListener('blur', () => { paused = false; startTimer(); });
+      rInp?.addEventListener('focus', () => pauseStory(false));
+      rInp?.addEventListener('blur', () => resumeStory());
       $('#sv-reply-form', root)?.addEventListener('submit', async ev => {
         ev.preventDefault();
         const txt = rInp.value.trim();
@@ -1520,7 +1659,7 @@ function postCard(p, { full = false } = {}) {
           ${locHtml}${musicMetaHtml}
         </div>
       </div>
-      <span class="ago">${p.is_pinned ? '📌 ' : ''}${ICON.clock}${timeAgo(p.created_at)}</span>
+      <span class="ago">${p.is_pinned ? `<span class="pin-ic" title="Pinned">${ICON.pinPost}</span>` : ''}${ICON.clock}${timeAgo(p.created_at)}</span>
     </header>
     <div class="post-img" data-action="tap">
       ${mediaHtml}
@@ -1640,7 +1779,7 @@ $view.addEventListener('click', async e => {
   if (action === 'toggle-tags') btn.closest('.post-img').classList.toggle('show-tags');
 
   if (action === 'post-music') {
-    toggleMusicPreview(btn.dataset.url, btn, '❚❚ Playing', '♪ Play');
+    toggleMusicPreview(btn.dataset.url, btn, '<span class="eq-bars"><i></i><i></i><i></i></span> Playing', '♪ Play');
   }
 
   if (action === 'mute') {
@@ -1812,7 +1951,7 @@ $view.addEventListener('click', async e => {
 const grid = posts => `<div class="grid">${posts.map(p =>
   `<a href="#/p/${esc(p.id)}">
     <img src="${esc(p.image_url)}" alt="" loading="lazy">
-    ${p.is_pinned ? '<span class="grid-pin" title="Pinned">📌</span>' : ''}
+    ${p.is_pinned ? `<span class="grid-pin" title="Pinned">${ICON.pinPost}</span>` : ''}
     ${p.media_type === 'video'
       ? `<span class="grid-vid">${ICON.play}</span>`
       : (Array.isArray(p.media_items) && p.media_items.length > 1
@@ -1896,10 +2035,10 @@ async function viewFeed(t) {
     const myRingCls = myGroup ? (myGroup.hasCloseFriends ? 'cf' : 'unseen') : '';
 
     return `<div class="stories-tray" id="stories-tray">
-      <button type="button" class="story-item" data-story-mine="1">
+      <button type="button" class="story-item mine" data-story-mine="1">
         <div class="story-ring ${myRingCls}">
           <img src="${esc(me.avatar_url || DEFAULT_AVATAR)}" alt="">
-          <span class="story-plus" data-add-story="1">+</span>
+          <span class="story-plus" data-add-story="1" aria-label="Add to story">${ICON.plus}</span>
         </div>
         <span>Your Story</span>
       </button>
@@ -1962,15 +2101,38 @@ async function viewFeed(t) {
       route();
     });
 
-    // Pull-to-refresh touch gesture at top of page
-    let startY = 0;
-    const onTouchStart = e => { if (window.scrollY <= 2) startY = e.touches[0].clientY; else startY = 0; };
-    const onTouchEnd = async e => {
+    // Interactive elastic Pull-to-Refresh tracking your finger in real time!
+    let startY = 0, pullDist = 0, triggered = false;
+    const ptrBar = $('#ptr-bar');
+    const ptrSpin = ptrBar ? $('.mini-spin', ptrBar) : null;
+    const ptrTxt = ptrBar ? $('span', ptrBar) : null;
+    const onTouchStart = e => {
+      if (window.scrollY <= 2) { startY = e.touches[0].clientY; pullDist = 0; triggered = false; }
+      else startY = 0;
+    };
+    const onTouchMove = e => {
+      if (!startY || window.scrollY > 2) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy <= 6) {
+        if (pullDist > 0) { pullDist = 0; ptrBar.classList.remove('pulling'); ptrBar.style.height = ''; }
+        return;
+      }
+      pullDist = Math.min(72, dy * 0.48);
+      ptrBar.classList.add('pulling');
+      ptrBar.style.height = `${Math.round(pullDist)}px`;
+      if (ptrSpin) ptrSpin.style.transform = `rotate(${Math.round(pullDist * 5)}deg)`;
+      const ready = pullDist >= 44;
+      if (ready && !triggered) { triggered = true; haptic('light'); }
+      if (ptrTxt) ptrTxt.textContent = ready ? 'Release to refresh' : 'Pull to refresh';
+    };
+    const onTouchEnd = async () => {
       if (!startY) return;
-      const dy = (e.changedTouches[0]?.clientY || 0) - startY;
       startY = 0;
-      if (dy > 75 && window.scrollY <= 2) {
-        $('#ptr-bar')?.classList.add('active');
+      ptrBar.classList.remove('pulling');
+      if (pullDist >= 44) {
+        ptrBar.style.height = '';
+        ptrBar.classList.add('active');
+        if (ptrTxt) ptrTxt.textContent = 'Refreshing feed…';
         try {
           [posts, storyGroups] = await Promise.all([
             api.getFeed({ limit: PAGE }),
@@ -1980,11 +2142,15 @@ async function viewFeed(t) {
           checkActivity(); checkDirectBadge();
           renderFeed();
           toast('Feed refreshed');
-        } catch (err) { toast(err.message); $('#ptr-bar')?.classList.remove('active'); }
+        } catch (err) { toast(err.message); ptrBar.classList.remove('active'); }
+      } else {
+        ptrBar.style.height = '';
       }
+      pullDist = 0;
     };
     const fl = $('#feed-list');
     fl?.addEventListener('touchstart', onTouchStart, { passive: true });
+    fl?.addEventListener('touchmove', onTouchMove, { passive: true });
     fl?.addEventListener('touchend', onTouchEnd, { passive: true });
 
     $('#load-more')?.addEventListener('click', async e => {
@@ -2557,6 +2723,146 @@ async function viewDirectInbox(t) {
   setCleanup(() => { unsub(); clearInterval(iv); });
 }
 
+// Shared modern iOS-style chat renderer (centered time dividers, message clustering,
+// mini avatars, full-bleed media cards, right-edge swipe timestamps & animated typing dots)
+function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, showSeen = false, typing = false, newestId = null } = {}) {
+  if (!list.length) {
+    return `<div class="empty small"><p>Say hi${peer ? ` to <b>@${esc(peer.username)}</b>` : ''}!</p></div>`;
+  }
+  const byId = new Map(list.map(m => [m.id, m]));
+  const DIVIDER_GAP = 15 * 60 * 1000;
+  const CLUSTER_GAP = 4 * 60 * 1000;
+  const parts = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    const prev = list[i - 1];
+    const next = list[i + 1];
+    const tCur = new Date(m.created_at).getTime();
+    const tPrev = prev ? new Date(prev.created_at).getTime() : 0;
+    const tNext = next ? new Date(next.created_at).getTime() : 0;
+
+    const showDivider = !prev || (tCur - tPrev) > DIVIDER_GAP;
+    if (showDivider) {
+      parts.push(`<div class="dm-time-div">${esc(formatChatDivider(m.created_at))}</div>`);
+    }
+
+    const samePrev = !showDivider && prev && prev.sender_id === m.sender_id && (tCur - tPrev) <= CLUSTER_GAP;
+    const sameNext = next && next.sender_id === m.sender_id && (tNext - tCur) <= CLUSTER_GAP && (tNext - tCur) <= DIVIDER_GAP;
+    const clusterCls = samePrev && sameNext ? 'c-mid' : !samePrev && sameNext ? 'c-first' : samePrev && !sameNext ? 'c-last' : '';
+
+    const mine = m.sender_id === meId;
+    const senderObj = isGroup ? m.sender : peer;
+    const quoted = m.reply_to_id ? byId.get(m.reply_to_id) : null;
+    const quoteHtml = quoted
+      ? `<div class="dm-quote">${esc(quoted.body || (quoted.image_url ? '📷 Photo' : '📎 Shared post'))}</div>` : '';
+    const senderLbl = isGroup && !mine && !samePrev && m.sender
+      ? `<div class="dm-sender-lbl">@${esc(m.sender.username)}</div>` : '';
+    const shared = m.shared_post ? `
+      <a class="dm-shared" href="#/p/${esc(m.shared_post.id)}">
+        <img src="${esc(m.shared_post.image_url)}" alt="">
+        <span><b>@${esc(m.shared_post.user?.username || '')}</b> ${esc(m.shared_post.caption || 'View post')}</span>
+      </a>` : '';
+    const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" src="${esc(m.image_url)}" alt="Photo">` : '';
+    const mediaOnly = !m.body && !quoted && !senderLbl && (!!m.image_url || !!m.shared_post);
+    const rx = m.reaction || (m.liked_by_recipient ? '❤️' : '');
+    const heart = rx ? `<span class="dm-heart">${esc(rx === '♥' ? '❤️' : rx)}</span>` : '';
+
+    const avHtml = !mine
+      ? `<div class="dm-mini-av ${sameNext ? 'ghost' : ''}">${!sameNext && senderObj ? `<a href="#/u/${esc(senderObj.username)}">${avatar(senderObj, 24)}</a>` : ''}</div>`
+      : '';
+
+    parts.push(`
+      <div class="dm-row-msg ${mine ? 'me' : 'them'} ${samePrev ? 'grouped' : ''} ${rx ? 'has-rx' : ''} ${m.id === newestId ? 'pop-in' : ''}" data-rmid="${esc(m.id)}">
+        <span class="dm-reply-hint" aria-hidden="true">${ICON.reply}</span>
+        ${avHtml}
+        <div class="dm-bubble ${mine ? 'me' : 'them'} ${clusterCls} ${mediaOnly ? 'media-only' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
+          ${senderLbl}${quoteHtml}${shared}${photo}
+          ${m.body ? `<div class="dm-txt">${esc(m.body)}</div>` : ''}
+          ${heart}
+        </div>
+        <span class="dm-side-time">${esc(formatClockTime(m.created_at))}</span>
+      </div>`);
+  }
+
+  if (showSeen) {
+    const last = list[list.length - 1];
+    if (last && last.sender_id === meId && last.read_at) parts.push('<div class="dm-seen">Seen</div>');
+  }
+  if (typing) {
+    parts.push(`
+      <div class="dm-typing-row">
+        ${peer ? `<div class="dm-mini-av">${avatar(peer, 24)}</div>` : ''}
+        <div class="dm-typing-dots" aria-label="Typing"><i></i><i></i><i></i></div>
+      </div>`);
+  }
+  return parts.join('');
+}
+
+// Swipe left anywhere in chat to reveal timestamps; swipe right on a bubble to quick-reply!
+function bindChatGestures(msgsEl, { getMessage, onQuickReply }) {
+  let sx = 0, sy = 0, mode = null, activeRow = null, lastDx = 0, ticked = false;
+  msgsEl.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1) return;
+    sx = e.touches[0].clientX;
+    sy = e.touches[0].clientY;
+    mode = null;
+    lastDx = 0;
+    ticked = false;
+    activeRow = e.target.closest('.dm-row-msg');
+  }, { passive: true });
+
+  msgsEl.addEventListener('touchmove', e => {
+    if (!sx && !sy) return;
+    const dx = e.touches[0].clientX - sx;
+    const dy = e.touches[0].clientY - sy;
+    if (!mode) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { sx = sy = 0; return; }
+      if (Math.abs(dx) > 10) {
+        mode = dx < 0 ? 'times' : (activeRow ? 'reply' : null);
+        if (mode === 'times') {
+          msgsEl.classList.add('reveal-times');
+          msgsEl.querySelectorAll('.dm-row-msg').forEach(r => { r.style.transition = 'none'; });
+        } else if (mode === 'reply' && activeRow) {
+          activeRow.style.transition = 'none';
+        }
+      }
+      return;
+    }
+    lastDx = dx;
+    if (mode === 'times') {
+      const shift = Math.max(-64, Math.min(0, dx * 0.72));
+      msgsEl.querySelectorAll('.dm-row-msg').forEach(r => { r.style.transform = `translateX(${shift}px)`; });
+    } else if (mode === 'reply' && activeRow) {
+      const shift = Math.max(0, Math.min(58, dx * 0.65));
+      activeRow.style.transform = `translateX(${shift}px)`;
+      activeRow.classList.toggle('swiping-reply', shift >= 24);
+      if (shift >= 42 && !ticked) { ticked = true; haptic('light'); }
+    }
+  }, { passive: true });
+
+  const end = () => {
+    if (mode === 'times') {
+      msgsEl.querySelectorAll('.dm-row-msg').forEach(r => {
+        r.style.transition = 'transform .24s cubic-bezier(.22,1,.36,1)';
+        r.style.transform = '';
+      });
+      setTimeout(() => msgsEl.classList.remove('reveal-times'), 180);
+    } else if (mode === 'reply' && activeRow) {
+      activeRow.style.transition = 'transform .24s cubic-bezier(.22,1,.36,1)';
+      activeRow.style.transform = '';
+      activeRow.classList.remove('swiping-reply');
+      if (lastDx * 0.65 >= 40) {
+        const msg = getMessage(activeRow.dataset.rmid);
+        if (msg) onQuickReply(msg);
+      }
+    }
+    sx = sy = 0; mode = null; activeRow = null;
+  };
+  msgsEl.addEventListener('touchend', end, { passive: true });
+  msgsEl.addEventListener('touchcancel', end, { passive: true });
+}
+
 async function viewDirectThread(t, otherUserId) {
   document.body.classList.add('dm-screen');
   paint(t, spinner());
@@ -2568,43 +2874,15 @@ async function viewDirectThread(t, otherUserId) {
     document.body.classList.remove('dm-screen');
     return paint(t, '<div class="empty"><h3>User not found</h3></div>');
   }
-  $('#top-title').textContent = peer.username;
+  $('#top-title').innerHTML = `<a class="top-peer" href="#/u/${esc(peer.username)}">${avatar(peer, 26)}<span>${esc(peer.username)}</span></a>`;
   setTopAction('Profile', () => go(`/u/${peer.username}`));
   checkDirectBadge();
   const me = api.currentUser();
 
   let replyTo = null;
-  const renderMsg = m => {
-    const mine = m.sender_id === me.id;
-    const quoted = m.reply_to_id ? messages.find(x => x.id === m.reply_to_id) : null;
-    const quoteHtml = quoted
-      ? `<div class="dm-quote">${esc(quoted.body || (quoted.image_url ? '📷 Photo' : '📎 Shared post'))}</div>` : '';
-    const shared = m.shared_post ? `
-      <a class="dm-shared" href="#/p/${esc(m.shared_post.id)}">
-        <img src="${esc(m.shared_post.image_url)}" alt="">
-        <span><b>@${esc(m.shared_post.user?.username || '')}</b> ${esc(m.shared_post.caption || 'View post')}</span>
-      </a>` : '';
-    const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" src="${esc(m.image_url)}" alt="Photo">` : '';
-    const rx = m.reaction || (m.liked_by_recipient ? '♥' : '');
-    const heart = rx ? `<span class="dm-heart">${esc(rx)}</span>` : '';
-    return `<div class="dm-bubble ${mine ? 'me' : 'them'} ${rx ? 'has-heart' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
-      ${quoteHtml}${shared}${photo}
-      ${m.body ? `<div class="dm-txt">${esc(m.body)}</div>` : ''}
-      <div class="dm-time">${timeAgo(m.created_at)}</div>
-      ${heart}
-    </div>`;
-  };
-
   let peerTyping = false;
-  const renderSeen = list => {
-    const last = list[list.length - 1];
-    return (last && last.sender_id === me.id && last.read_at) ? '<div class="dm-seen">Seen</div>' : '';
-  };
-
-  const renderAllMsgs = list => (list.length
-    ? list.map(renderMsg).join('') + renderSeen(list)
-    : `<div class="empty small"><p>Say hi to <b>@${esc(peer.username)}</b>!</p></div>`)
-    + (peerTyping ? `<div class="dm-typing">@${esc(peer.username)} is typing…</div>` : '');
+  const renderAllMsgs = (list, newestId = null) =>
+    buildChatMessagesHtml(list, { meId: me.id, peer, isGroup: false, showSeen: true, typing: peerTyping, newestId });
 
   if (!paint(t, `
     <div class="dm-thread" id="dm-thread">
@@ -2635,6 +2913,10 @@ async function viewDirectThread(t, otherUserId) {
     }
   };
   $('#dm-reply-x')?.addEventListener('click', () => setReply(null));
+  bindChatGestures(msgsEl, {
+    getMessage: mid => messages.find(x => x.id === mid),
+    onQuickReply: msg => setReply(msg),
+  });
   const scrollEnd = (smooth = false) => {
     if (!msgsEl) return;
     msgsEl.scrollTo({ top: msgsEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
@@ -2815,7 +3097,7 @@ async function viewDirectThread(t, otherUserId) {
       const m = await api.sendDirectMessage({ recipientId: otherUserId, body, replyToId: replyTo?.id || null });
       setReply(null);
       messages.push(m);
-      msgsEl.innerHTML = renderAllMsgs(messages);
+      msgsEl.innerHTML = renderAllMsgs(messages, m.id);
       scrollEnd(true);
     } catch (err) {
       inp.value = body;
@@ -2835,7 +3117,7 @@ async function viewDirectThread(t, otherUserId) {
         setReply(null);
         haptic('success');
         messages.push(m);
-        msgsEl.innerHTML = renderAllMsgs(messages);
+        msgsEl.innerHTML = renderAllMsgs(messages, m.id);
         scrollEnd(true);
       } catch (err) { toast(err.message); }
     });
@@ -2880,23 +3162,8 @@ async function viewGroupThread(t, groupId) {
   });
 
   let replyTo = null;
-  const renderMsg = m => {
-    const mine = m.sender_id === me.id;
-    const quoted = m.reply_to_id ? messages.find(x => x.id === m.reply_to_id) : null;
-    const quoteHtml = quoted ? `<div class="dm-quote">${esc(quoted.body || '📷 Photo')}</div>` : '';
-    const senderLbl = !mine && m.sender ? `<div class="dm-sender-lbl">@${esc(m.sender.username)}</div>` : '';
-    const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" src="${esc(m.image_url)}" alt="Photo">` : '';
-    const rx = m.reaction ? `<span class="dm-heart">${esc(m.reaction)}</span>` : '';
-    return `<div class="dm-bubble ${mine ? 'me' : 'them'} ${m.reaction ? 'has-heart' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
-      ${senderLbl}${quoteHtml}${photo}
-      ${m.body ? `<div class="dm-txt">${esc(m.body)}</div>` : ''}
-      <div class="dm-time">${timeAgo(m.created_at)}</div>
-      ${rx}
-    </div>`;
-  };
-  const renderAll = list => list.length
-    ? list.map(renderMsg).join('')
-    : `<div class="empty small"><p>Say hi to <b>${esc(group.name)}</b>!</p></div>`;
+  const renderAll = (list, newestId = null) =>
+    buildChatMessagesHtml(list, { meId: me.id, isGroup: true, showSeen: false, typing: false, newestId });
 
   if (!paint(t, `
     <div class="dm-thread" id="grp-thread">
@@ -2927,6 +3194,10 @@ async function viewGroupThread(t, groupId) {
     }
   };
   $('#grp-reply-x')?.addEventListener('click', () => setReply(null));
+  bindChatGestures(msgsEl, {
+    getMessage: mid => messages.find(x => x.id === mid),
+    onQuickReply: msg => setReply(msg),
+  });
   const syncSendDim = () => sendBtn.classList.toggle('dim', !inp.value.trim());
   inp.addEventListener('input', syncSendDim);
   sendBtn.addEventListener('pointerdown', e => { if (document.activeElement === inp) e.preventDefault(); });
@@ -3004,7 +3275,7 @@ async function viewGroupThread(t, groupId) {
       const m = await api.sendGroupMessage({ groupId, body, replyToId: replyTo?.id || null });
       setReply(null);
       messages.push(m);
-      msgsEl.innerHTML = renderAll(messages);
+      msgsEl.innerHTML = renderAll(messages, m.id);
       scrollEnd(true);
     } catch (err) { inp.value = body; toast(err.message); }
     inp.focus({ preventScroll: true });
@@ -3019,7 +3290,7 @@ async function viewGroupThread(t, groupId) {
         const m = await api.sendGroupMessage({ groupId, body: caption, imageBlob: blob, replyToId: replyTo?.id || null });
         setReply(null); haptic('success');
         messages.push(m);
-        msgsEl.innerHTML = renderAll(messages);
+        msgsEl.innerHTML = renderAll(messages, m.id);
         scrollEnd(true);
       } catch (err) { toast(err.message); }
     });
@@ -4151,6 +4422,49 @@ async function viewSignup(t) {
   document.title = TAGLINE ? `${APP_NAME}: ${TAGLINE}` : APP_NAME;
   $('#back-btn').addEventListener('click', () => history.length > 1 ? history.back() : go('/'));
   $('#top-action').addEventListener('click', () => { if (topActionHandler) topActionHandler(); });
+  // Tap top leather bar to smoothly scroll to top (classic iOS behavior!)
+  $('.topbar')?.addEventListener('click', e => {
+    if (e.target.closest('button, a')) return;
+    if (window.scrollY > 10) { haptic('light'); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  });
+
+  // iOS Left-Edge Swipe-Right to Go Back on any sub-screen!
+  const edgePill = document.createElement('div');
+  edgePill.className = 'edge-back-pill';
+  edgePill.innerHTML = ICON.chevLeft;
+  document.body.appendChild(edgePill);
+  let esx = 0, esy = 0, edx = 0, edgeActive = false, edgeTicked = false;
+  document.addEventListener('touchstart', e => {
+    const backBtn = $('#back-btn');
+    if (e.touches.length !== 1 || !backBtn || backBtn.hidden || !$modal.hidden || $('.story-viewer')) { edgeActive = false; return; }
+    const x = e.touches[0].clientX;
+    if (x <= 24) {
+      esx = x; esy = e.touches[0].clientY; edx = 0; edgeActive = true; edgeTicked = false;
+      edgePill.style.transition = 'none';
+    } else edgeActive = false;
+  }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (!edgeActive) return;
+    const dx = e.touches[0].clientX - esx;
+    const dy = e.touches[0].clientY - esy;
+    if (Math.abs(dy) > 40 && dx < 20) { edgeActive = false; edgePill.style.opacity = '0'; edgePill.style.transform = 'translate(-100%, -50%)'; return; }
+    edx = Math.max(0, dx);
+    const pct = Math.min(1, edx / 74);
+    edgePill.style.opacity = String(pct);
+    edgePill.style.transform = `translate(${Math.round(-100 + pct * 100)}%, -50%)`;
+    if (edx >= 72 && !edgeTicked) { edgeTicked = true; haptic('light'); }
+  }, { passive: true });
+  const endEdge = () => {
+    if (!edgeActive) return;
+    edgeActive = false;
+    edgePill.style.transition = 'transform .2s cubic-bezier(.22,1,.36,1), opacity .18s';
+    edgePill.style.opacity = '0';
+    edgePill.style.transform = 'translate(-100%, -50%)';
+    if (edx >= 72) { history.length > 1 ? history.back() : go('/'); }
+    edx = 0;
+  };
+  document.addEventListener('touchend', endEdge, { passive: true });
+  document.addEventListener('touchcancel', endEdge, { passive: true });
   // Tap Home while already on Home to scroll smoothly to top & refresh!
   $('#tab-home').addEventListener('click', e => {
     if ((location.hash || '#/') === '#/') {
