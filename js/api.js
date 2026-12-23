@@ -5,5 +5,5 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 const forceDemo = new URLSearchParams(location.search).get('demo') === '1';
 export const DEMO = forceDemo || !(SUPABASE_URL && SUPABASE_ANON_KEY);
 
-const mod = DEMO ? await import('./api-demo.js?v=8') : await import('./api-supabase.js?v=8');
+const mod = DEMO ? await import('./api-demo.js?v=9') : await import('./api-supabase.js?v=9');
 export const api = mod.api;

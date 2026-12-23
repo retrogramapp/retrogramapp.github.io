@@ -1,9 +1,9 @@
-import { api, DEMO } from './api.js?v=8';
-import { APP_NAME, TAGLINE } from './config.js?v=8';
+import { api, DEMO } from './api.js?v=9';
+import { APP_NAME, TAGLINE } from './config.js?v=9';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=8';
+} from './filters.js?v=9';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -70,6 +70,7 @@ function richText(text) {
 }
 
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+const compactNum = n => n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M` : n >= 1e4 ? `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K` : n.toLocaleString();
 const spinner = () => '<div class="spinner" aria-label="Loading"></div>';
 const feedSkeleton = () => [1, 2].map(() => `
   <div class="skel-card">
@@ -273,6 +274,7 @@ async function openAvatarCropper(file, onConfirm) {
   const crop = { zoom: 1, x: 0.5, y: 0.5 };
   const card = openModalCard(`
     <h3>Move and Scale</h3>
+    <p class="modal-sub">Drag or pinch to frame your profile photo</p>
     <div class="crop-circle-wrap" id="av-wrap">
       <canvas id="av-cv" width="400" height="400"></canvas>
       <div class="crop-circle-mask"></div>
@@ -481,6 +483,65 @@ async function openShareDirectModal(post) {
       closeModal();
       toast('Sent via Direct!');
     } catch (err) { toast(err.message); }
+  });
+}
+
+function openTagEditorModal(post, articleEl) {
+  let tags = [...(post.tags || [])];
+  const card = openModalCard(`
+    <h3>Tag People</h3>
+    <p class="modal-sub">Tap anywhere on the photo to tag someone, or tap × to remove.</p>
+    <div class="tag-editor-wrap" id="te-wrap">
+      <img src="${esc(post.image_url)}" alt="">
+      <div class="tag-layer" id="te-layer"></div>
+    </div>
+    <button type="button" class="btn primary wide" id="te-done">Done</button>`);
+
+  const layer = $('#te-layer', card);
+  const drawTags = () => {
+    layer.innerHTML = tags.map((tg, i) => `
+      <span class="tag-pin" style="left:${(tg.x * 100).toFixed(1)}%;top:${(tg.y * 100).toFixed(1)}%">
+        @${esc(tg.user.username)}<button type="button" class="tag-x" data-rm="${i}">×</button>
+      </span>`).join('');
+  };
+  drawTags();
+
+  $('#te-wrap', card).addEventListener('click', async e => {
+    const rm = e.target.closest('[data-rm]');
+    if (rm) {
+      const idx = +rm.dataset.rm;
+      const target = tags[idx];
+      try {
+        await api.removePostTag(post.id, target.user.id);
+        tags.splice(idx, 1);
+        post.tags = tags;
+        drawTags();
+        toast(`Removed @${target.user.username}`);
+      } catch (err) { toast(err.message); }
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
+    const y = Math.max(0.08, Math.min(0.88, (e.clientY - rect.top) / rect.height));
+    openPickUserModal('Tag someone at this spot', async u => {
+      try {
+        await api.addPostTag(post.id, u.id, x, y);
+        tags = tags.filter(t => t.user.id !== u.id);
+        tags.push({ id: u.id, x, y, user: u });
+        post.tags = tags;
+        haptic('light');
+        toast(`Tagged @${u.username}`);
+        openTagEditorModal(post, articleEl);
+      } catch (err) { toast(err.message); }
+    });
+  });
+
+  $('#te-done', card).addEventListener('click', () => {
+    closeModal();
+    if (articleEl) {
+      const isFull = location.hash === `#/p/${post.id}`;
+      articleEl.outerHTML = postCard(post, { full: isFull });
+    }
   });
 }
 
@@ -906,15 +967,20 @@ $view.addEventListener('click', async e => {
     const items = [];
     if (mine) {
       items.push({ label: 'Edit Caption & Location', onClick: () => openEditPostModal(p, article) });
+      if (p.media_type !== 'video') {
+        items.push({ label: 'Manage People Tags', onClick: () => openTagEditorModal(p, article) });
+      }
+    } else if (me && (p.tags || []).some(tg => tg.user.id === me.id)) {
       items.push({
-        label: 'Tag Someone in Photo',
-        onClick: () => openPickUserModal('Tag someone', async u => {
+        label: 'Remove Me from Photo',
+        onClick: async () => {
           try {
-            await api.addPostTag(p.id, u.id, 0.5, 0.5);
-            toast(`Tagged @${u.username}`);
-            route();
+            await api.removePostTag(p.id, me.id);
+            p.tags = (p.tags || []).filter(tg => tg.user.id !== me.id);
+            article.outerHTML = postCard(p, { full: location.hash === `#/p/${p.id}` });
+            toast('Tag removed');
           } catch (err) { toast(err.message); }
-        }),
+        },
       });
     }
     items.push({ label: 'Send via Direct', onClick: () => openShareDirectModal(p) });
@@ -1149,12 +1215,14 @@ async function viewPost(t, id) {
     ${postCard(p, { full: true })}
     <section class="comments">
       <ul id="comment-list">${comments.map(c => commentItem(c, me, p)).join('')}</ul>
-      <div id="comment-ac" style="padding:0 12px"></div>
-      <form id="comment-form" class="comment-form">
-        ${avatar(me, 28)}
-        <input id="comment-input" maxlength="500" placeholder="Add a comment…" autocomplete="off" enterkeyhint="send" autocapitalize="sentences" autocorrect="on">
-        <button class="link-btn" type="submit">Post</button>
-      </form>
+      <div class="comment-dock">
+        <div id="comment-ac" style="padding:0 12px"></div>
+        <form id="comment-form" class="comment-form">
+          ${avatar(me, 28)}
+          <input id="comment-input" maxlength="500" placeholder="Add a comment…" autocomplete="off" enterkeyhint="send" autocapitalize="sentences" autocorrect="on">
+          <button class="link-btn" type="submit">Post</button>
+        </form>
+      </div>
     </section>`)) return;
 
   attachAutocomplete($('#comment-input'), $('#comment-ac'));
@@ -1286,15 +1354,15 @@ async function viewProfile(t, username) {
 
   if (!paint(t, `
     <section class="profile-head">
-      ${avatar(prof, 84)}
+      <span id="prof-avatar-tap">${avatar(prof, 84)}</span>
       <div class="profile-right">
         <div class="stats">
-          <div><b>${prof.post_count}</b><span>posts</span></div>
+          <div><b>${compactNum(prof.post_count)}</b><span>posts</span></div>
           ${prof.can_view_posts
-            ? `<a href="#/u/${esc(prof.username)}/followers"><b id="follower-count">${prof.follower_count}</b><span>followers</span></a>
-               <a href="#/u/${esc(prof.username)}/following"><b>${prof.following_count}</b><span>following</span></a>`
-            : `<div><b id="follower-count">${prof.follower_count}</b><span>followers</span></div>
-               <div><b>${prof.following_count}</b><span>following</span></div>`}
+            ? `<a href="#/u/${esc(prof.username)}/followers"><b id="follower-count">${compactNum(prof.follower_count)}</b><span>followers</span></a>
+               <a href="#/u/${esc(prof.username)}/following"><b>${compactNum(prof.following_count)}</b><span>following</span></a>`
+            : `<div><b id="follower-count">${compactNum(prof.follower_count)}</b><span>followers</span></div>
+               <div><b>${compactNum(prof.following_count)}</b><span>following</span></div>`}
         </div>
         ${btns}
       </div>
@@ -1323,6 +1391,10 @@ async function viewProfile(t, username) {
         <p>${prof.is_blocked ? 'Unblock to see their photos and videos.' : 'Follow this account to see their photos and videos.'}</p>
       </div>
     `}`)) return;
+
+  $('#prof-avatar-tap')?.addEventListener('click', () => {
+    if (prof.avatar_url) openLightbox(prof.avatar_url);
+  });
 
   $('#unblock-btn')?.addEventListener('click', async () => {
     await api.unblockUser(prof.id); toast(`Unblocked @${prof.username}`); route();
@@ -1607,7 +1679,7 @@ async function viewDirectThread(t, otherUserId) {
         <label class="dm-cam" aria-label="Send photo">${ICON.camera}<input type="file" id="dm-photo" accept="image/*" hidden></label>
         <input type="text" id="dm-input" maxlength="1000" placeholder="Message…" autocomplete="off"
                enterkeyhint="send" autocapitalize="sentences" autocorrect="on" spellcheck="true">
-        <button class="btn sm primary" id="dm-send" type="submit">Send</button>
+        <button class="btn sm primary dim" id="dm-send" type="submit">Send</button>
       </form>
     </div>`)) return;
 
@@ -1680,7 +1752,11 @@ async function viewDirectThread(t, otherUserId) {
       msgsEl.innerHTML = renderAllMsgs(messages);
     }, 3200);
   });
-  inp.addEventListener('input', () => { if (inp.value.trim()) typingHub.sendTyping(); });
+  const syncSendDim = () => sendBtn.classList.toggle('dim', !inp.value.trim());
+  inp.addEventListener('input', () => {
+    syncSendDim();
+    if (inp.value.trim()) typingHub.sendTyping();
+  });
 
   // Double-tap incoming bubble to heart, single-tap photo to Lightbox, tap bubble for Copy / Unsend
   let dmTap = { id: null, t: 0, timer: 0 };
@@ -1778,6 +1854,7 @@ async function viewDirectThread(t, otherUserId) {
     if (!body) return;
     sending = true;
     inp.value = '';
+    syncSendDim();
     haptic('light');
     try {
       const m = await api.sendDirectMessage({ recipientId: otherUserId, body });
@@ -2129,6 +2206,9 @@ async function viewNew(t) {
 
   const buildAdjustTray = () => {
     const tray = $('#adjust-tray');
+    const changedCnt = ADJUST_TOOLS.filter(tool => edits[tool.key] !== tool.def).length;
+    const adjTabBtn = $('#ed-mode button[data-tab="adjust"]');
+    if (adjTabBtn) adjTabBtn.textContent = changedCnt ? `Adjust (${changedCnt})` : 'Adjust';
     tray.innerHTML = ADJUST_TOOLS.map(tool => `
       <button type="button" class="adj-btn ${tool.key === activeAdj ? 'on' : ''} ${edits[tool.key] !== tool.def ? 'changed' : ''}" data-adj="${tool.key}">
         ${tool.icon}<span>${tool.label}</span>
@@ -2173,6 +2253,7 @@ async function viewNew(t) {
       $('#video-controls').hidden = false;
       $('#picker').hidden = true;
       $('#editor').hidden = false;
+      setTopAction('Share', () => $('#share')?.click());
       vidPreview.onloadedmetadata = () => {
         videoDuration = Math.min(15, vidPreview.duration || 15);
         if (vidPreview.duration > 15.5) toast('Clips over 15s play the first 15 seconds.');
@@ -2200,6 +2281,7 @@ async function viewNew(t) {
     $('#video-controls').hidden = true;
     $('#picker').hidden = true;
     $('#editor').hidden = false;
+    setTopAction('Share', () => $('#share')?.click());
     $('#t-glow').classList.remove('on');
     $('#t-tilt').classList.remove('on'); $('#t-tilt-lbl').textContent = 'Tilt-Shift';
     $('#t-frame').classList.remove('on');
@@ -2418,10 +2500,10 @@ async function viewEdit(t) {
       <label>Username<input id="edit-username" maxlength="30" autocapitalize="none" spellcheck="false" value="${esc(me.username)}"><small id="u-status" style="font-weight:normal"></small></label>
       <label>Name<input id="full-name" maxlength="60" value="${esc(me.full_name || '')}"></label>
       <label>Website<input id="website" maxlength="120" placeholder="https://example.com" value="${esc(me.website || '')}"></label>
-      <label>Bio<textarea id="bio" maxlength="150" rows="3">${esc(me.bio || '')}</textarea></label>
+      <label><span class="field-head">Bio<span class="char-cnt" id="bio-cnt">${(me.bio || '').length} / 150</span></span><textarea id="bio" maxlength="150" rows="3">${esc(me.bio || '')}</textarea></label>
       <label class="toggle-row">
         <span>Private Account<small>Only approved followers can see your posts</small></span>
-        <input type="checkbox" id="is-private" ${me.is_private ? 'checked' : ''}>
+        <input type="checkbox" class="ios-switch" id="is-private" ${me.is_private ? 'checked' : ''}>
       </label>
       <button class="btn primary wide" type="submit">Save Changes</button>
     </form>
@@ -2453,6 +2535,8 @@ async function viewEdit(t) {
       ${DEMO ? '<button class="btn wide danger" id="reset-demo">Reset demo data</button>' : ''}
     </div>`)) return;
 
+  $('#avatar-preview').addEventListener('click', () => $('#avatar-file').click());
+  $('#bio').addEventListener('input', e => { $('#bio-cnt').textContent = `${e.target.value.length} / 150`; });
   $('#avatar-file').addEventListener('change', e => {
     const f = e.target.files[0];
     e.target.value = '';
@@ -2565,7 +2649,10 @@ async function viewLogin(t) {
     <form id="login" class="auth-form">
       <div class="auth-fields">
         <input id="email" type="email" placeholder="Email" autocomplete="email" required>
-        <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+        <div class="pw-wrap">
+          <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+          <button type="button" class="pw-toggle" id="pw-toggle">Show</button>
+        </div>
       </div>
       <button class="btn primary auth-btn" type="submit">Log In</button>
       <p class="err" id="err"></p>
@@ -2573,6 +2660,13 @@ async function viewLogin(t) {
     <p class="switch"><button type="button" class="link-btn" id="forgot-pw" style="color:var(--auth-text);font-size:13px">Forgot password?</button></p>
     <p class="switch">Don’t have an account? <a href="#/signup">Sign up</a></p>
     ${DEMO ? '<p class="hint">Demo: try <b>sunny.days@demo.local</b> / <b>demo</b></p>' : ''}`));
+
+  $('#pw-toggle').addEventListener('click', e => {
+    const p = $('#password');
+    const show = p.type === 'password';
+    p.type = show ? 'text' : 'password';
+    e.currentTarget.textContent = show ? 'Hide' : 'Show';
+  });
 
   $('#forgot-pw').addEventListener('click', async () => {
     const email = $('#email').value.trim();
@@ -2605,8 +2699,11 @@ async function viewSignup(t) {
         <input id="full-name" placeholder="Full name" maxlength="60" autocomplete="name">
         <input id="username" placeholder="Username" maxlength="30" autocomplete="username" required
                autocapitalize="none" spellcheck="false">
-        <input id="password" type="password" placeholder="Password (6+ characters)" minlength="6"
-               autocomplete="new-password" required>
+        <div class="pw-wrap">
+          <input id="password" type="password" placeholder="Password (6+ characters)" minlength="6"
+                 autocomplete="new-password" required>
+          <button type="button" class="pw-toggle" id="pw-toggle">Show</button>
+        </div>
       </div>
       <label class="age-check">
         <input type="checkbox" id="age-ok" required>
@@ -2617,6 +2714,12 @@ async function viewSignup(t) {
     </form>
     <p class="switch">Have an account? <a href="#/login">Log in</a></p>`));
 
+  $('#pw-toggle').addEventListener('click', e => {
+    const p = $('#password');
+    const show = p.type === 'password';
+    p.type = show ? 'text' : 'password';
+    e.currentTarget.textContent = show ? 'Hide' : 'Show';
+  });
   $('#show-terms').addEventListener('click', openLegalModal);
   const u = $('#username');
   u.addEventListener('input', () => { u.value = u.value.toLowerCase().replace(/[^a-z0-9_.]/g, ''); });
