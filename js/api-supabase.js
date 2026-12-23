@@ -1,6 +1,7 @@
-// Real backend: Supabase (accounts, database, media storage, Direct Messages, privacy).
+// Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
+// close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=10';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
@@ -8,7 +9,8 @@ let me = null;
 
 const USER_COLS = 'id, username, full_name, avatar_url, is_private';
 const POST_SELECT =
-  `id, image_url, caption, filter, location, media_type, video_url, duration_sec, hashtags, created_at, user_id,
+  `id, image_url, caption, filter, location, media_type, video_url, duration_sec, hashtags,
+   media_items, music, is_pinned, is_archived, comments_disabled, created_at, user_id,
    user:profiles!posts_user_id_fkey(${USER_COLS}), likes(count), comments(count),
    tags:post_tags(id, x, y, user:profiles!post_tags_tagged_user_id_fkey(${USER_COLS}))`;
 
@@ -42,7 +44,7 @@ async function decorate(rows) {
   if (!rows || !rows.length) return [];
   const ids = rows.map(r => r.id);
   let liked = new Set();
-  let saved = new Set();
+  const savedMap = new Map();
   const commentMap = new Map();
   const tasks = [
     sb.from('comments')
@@ -52,7 +54,7 @@ async function decorate(rows) {
   if (me) {
     tasks.push(
       sb.from('likes').select('post_id').eq('user_id', me.id).in('post_id', ids),
-      sb.from('bookmarks').select('post_id').eq('user_id', me.id).in('post_id', ids),
+      sb.from('bookmarks').select('post_id, collection').eq('user_id', me.id).in('post_id', ids),
     );
   }
   const results = await Promise.all(tasks);
@@ -63,7 +65,7 @@ async function decorate(rows) {
   }
   if (me) {
     liked = new Set(chk(results[1]).map(r => r.post_id));
-    saved = new Set(chk(results[2]).map(r => r.post_id));
+    for (const b of chk(results[2])) savedMap.set(b.post_id, b.collection || 'All Saved');
   }
   return rows.map(r => ({
     id: r.id,
@@ -74,6 +76,11 @@ async function decorate(rows) {
     media_type: r.media_type || 'image',
     video_url: r.video_url || null,
     duration_sec: r.duration_sec || null,
+    media_items: Array.isArray(r.media_items) ? r.media_items : [],
+    music: r.music || null,
+    is_pinned: !!r.is_pinned,
+    is_archived: !!r.is_archived,
+    comments_disabled: !!r.comments_disabled,
     hashtags: r.hashtags || [],
     created_at: r.created_at,
     user: r.user,
@@ -84,7 +91,8 @@ async function decorate(rows) {
     like_count: r.likes?.[0]?.count ?? 0,
     comment_count: r.comments?.[0]?.count ?? 0,
     liked_by_me: liked.has(r.id),
-    bookmarked_by_me: saved.has(r.id),
+    bookmarked_by_me: savedMap.has(r.id),
+    saved_collection: savedMap.get(r.id) || null,
   }));
 }
 
@@ -103,6 +111,12 @@ async function getMyFollowingSet() {
   if (!me) return new Set();
   const rows = chk(await sb.from('follows').select('following_id').eq('follower_id', me.id));
   return new Set(rows.map(r => r.following_id));
+}
+
+async function getMutedSet() {
+  if (!me) return new Set();
+  const rows = chk(await sb.from('mutes').select('muted_id').eq('muter_id', me.id));
+  return new Set(rows.map(r => r.muted_id));
 }
 
 async function getBlockedSet() {
@@ -179,8 +193,8 @@ export const api = {
   async getProfile(username) {
     const p = chk(await sb.from('profiles').select('*').eq('username', username.toLowerCase()).maybeSingle());
     if (!p) return null;
-    const [posts, followers, following, followRow, reqRow, blockRow] = await Promise.all([
-      sb.from('posts').select('id', { count: 'exact', head: true }).eq('user_id', p.id),
+    const [posts, followers, following, followRow, reqRow, blockRow, muteRow] = await Promise.all([
+      sb.from('posts').select('id', { count: 'exact', head: true }).eq('user_id', p.id).eq('is_archived', false),
       sb.from('follows').select('follower_id', { count: 'exact', head: true }).eq('following_id', p.id),
       sb.from('follows').select('following_id', { count: 'exact', head: true }).eq('follower_id', p.id),
       me && me.id !== p.id
@@ -191,6 +205,9 @@ export const api = {
         : Promise.resolve({ data: null }),
       me && me.id !== p.id
         ? sb.from('blocks').select('blocker_id').eq('blocker_id', me.id).eq('blocked_id', p.id).maybeSingle()
+        : Promise.resolve({ data: null }),
+      me && me.id !== p.id
+        ? sb.from('mutes').select('muter_id').eq('muter_id', me.id).eq('muted_id', p.id).maybeSingle()
         : Promise.resolve({ data: null }),
     ]);
     const isFollowing = !!followRow.data;
@@ -205,6 +222,7 @@ export const api = {
       is_following: isFollowing,
       is_requested: isRequested,
       is_blocked: isBlocked,
+      is_muted: !!muteRow.data,
       can_view_posts: canView,
     };
   },
@@ -318,7 +336,6 @@ export const api = {
     requireMe();
     const { error } = await sb.from('blocks').insert({ blocker_id: me.id, blocked_id: userId });
     if (error && error.code !== '23505') throw new Error(friendly(error.message));
-    // Sever any follow relationships in both directions
     await Promise.all([
       sb.from('follows').delete().eq('follower_id', me.id).eq('following_id', userId),
       sb.from('follows').delete().eq('follower_id', userId).eq('following_id', me.id),
@@ -340,36 +357,70 @@ export const api = {
     return rows.map(r => r.u).filter(Boolean);
   },
 
+  async muteUser(userId) {
+    requireMe();
+    const { error } = await sb.from('mutes').insert({ muter_id: me.id, muted_id: userId });
+    if (error && error.code !== '23505') throw new Error(friendly(error.message));
+  },
+
+  async unmuteUser(userId) {
+    requireMe();
+    chk(await sb.from('mutes').delete().eq('muter_id', me.id).eq('muted_id', userId));
+  },
+
+  async getMutedUsers() {
+    requireMe();
+    const rows = chk(await sb.from('mutes')
+      .select(`u:profiles!mutes_muted_id_fkey(${USER_COLS})`)
+      .eq('muter_id', me.id).order('created_at', { ascending: false }));
+    return rows.map(r => r.u).filter(Boolean);
+  },
+
   async getFeed({ before = null, limit = 15 } = {}) {
     requireMe();
-    const f = chk(await sb.from('follows').select('following_id').eq('follower_id', me.id));
-    const ids = [me.id, ...f.map(x => x.following_id)];
+    const [f, muted] = await Promise.all([
+      sb.from('follows').select('following_id').eq('follower_id', me.id),
+      getMutedSet(),
+    ]);
+    const ids = [me.id, ...chk(f).map(x => x.following_id).filter(id => !muted.has(id))];
     let q = sb.from('posts').select(POST_SELECT)
-      .in('user_id', ids).order('created_at', { ascending: false }).limit(limit);
+      .in('user_id', ids).eq('is_archived', false)
+      .order('created_at', { ascending: false }).limit(limit);
     if (before) q = q.lt('created_at', before);
     return decorate(chk(await q));
   },
 
   async getExplore({ before = null, limit = 24 } = {}) {
-    let q = sb.from('posts').select('id, image_url, media_type, created_at')
-      .order('created_at', { ascending: false }).limit(limit);
+    const muted = await getMutedSet();
+    let q = sb.from('posts').select('id, image_url, media_type, media_items, is_pinned, user_id, created_at')
+      .eq('is_archived', false).order('created_at', { ascending: false }).limit(limit + 12);
     if (before) q = q.lt('created_at', before);
-    return chk(await q);
+    return chk(await q).filter(p => !muted.has(p.user_id)).slice(0, limit);
   },
 
   async getUserPosts(userId, { full = false, before = null, limit = 30 } = {}) {
     let q = sb.from('posts')
-      .select(full ? POST_SELECT : 'id, image_url, media_type, created_at')
-      .eq('user_id', userId).order('created_at', { ascending: false }).limit(limit);
+      .select(full ? POST_SELECT : 'id, image_url, media_type, media_items, is_pinned, created_at')
+      .eq('user_id', userId).eq('is_archived', false)
+      .order('is_pinned', { ascending: false })
+      .order('created_at', { ascending: false }).limit(limit);
     if (before) q = q.lt('created_at', before);
     const rows = chk(await q);
     return full ? decorate(rows) : rows;
   },
 
+  async getArchivedPosts() {
+    requireMe();
+    return chk(await sb.from('posts')
+      .select('id, image_url, media_type, media_items, created_at')
+      .eq('user_id', me.id).eq('is_archived', true)
+      .order('created_at', { ascending: false }).limit(60));
+  },
+
   async getUserPlaces(userId) {
     const rows = chk(await sb.from('posts')
       .select('id, image_url, location, location_lower, created_at')
-      .eq('user_id', userId).not('location', 'is', null)
+      .eq('user_id', userId).eq('is_archived', false).not('location', 'is', null)
       .order('created_at', { ascending: false }).limit(120));
     const map = new Map();
     for (const r of rows) {
@@ -382,23 +433,34 @@ export const api = {
 
   async getTaggedPosts(userId) {
     const rows = chk(await sb.from('post_tags')
-      .select('post:posts!post_tags_post_id_fkey!inner(id, image_url, media_type, created_at)')
+      .select('post:posts!post_tags_post_id_fkey!inner(id, image_url, media_type, media_items, is_archived, created_at)')
       .eq('tagged_user_id', userId).order('created_at', { ascending: false }).limit(60));
-    return rows.map(r => r.post).filter(Boolean);
+    return rows.map(r => r.post).filter(p => p && !p.is_archived);
   },
 
-  async getSavedPosts() {
+  async getSavedPosts(collection = null) {
     requireMe();
     const rows = chk(await sb.from('bookmarks')
-      .select('post:posts!bookmarks_post_id_fkey!inner(id, image_url, media_type, created_at)')
-      .eq('user_id', me.id).order('created_at', { ascending: false }).limit(60));
-    return rows.map(r => r.post).filter(Boolean);
+      .select('collection, post:posts!bookmarks_post_id_fkey!inner(id, image_url, media_type, media_items, is_archived, created_at)')
+      .eq('user_id', me.id).order('created_at', { ascending: false }).limit(120));
+    const valid = rows.filter(r => r.post && !r.post.is_archived);
+    const counts = new Map();
+    for (const r of valid) {
+      const c = r.collection || 'All Saved';
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    const collections = [{ name: 'All Saved', count: valid.length },
+      ...[...counts.entries()].filter(([k]) => k !== 'All Saved').map(([name, count]) => ({ name, count }))];
+    const filtered = (!collection || collection === 'All Saved')
+      ? valid.map(r => r.post)
+      : valid.filter(r => r.collection === collection).map(r => r.post);
+    return { posts: filtered, collections };
   },
 
   async getHashtagPosts(tag, { before = null, limit = 30 } = {}) {
     const clean = tag.toLowerCase().replace(/^#/, '');
-    let q = sb.from('posts').select('id, image_url, media_type, created_at', { count: 'exact' })
-      .contains('hashtags', [clean]).order('created_at', { ascending: false }).limit(limit);
+    let q = sb.from('posts').select('id, image_url, media_type, media_items, created_at', { count: 'exact' })
+      .eq('is_archived', false).contains('hashtags', [clean]).order('created_at', { ascending: false }).limit(limit);
     if (before) q = q.lt('created_at', before);
     const { data, count, error } = await q;
     if (error) throw new Error(friendly(error.message));
@@ -407,12 +469,21 @@ export const api = {
 
   async getLocationPosts(location, { before = null, limit = 30 } = {}) {
     const clean = location.trim().toLowerCase();
-    let q = sb.from('posts').select('id, image_url, media_type, created_at', { count: 'exact' })
-      .eq('location_lower', clean).order('created_at', { ascending: false }).limit(limit);
+    let q = sb.from('posts').select('id, image_url, media_type, media_items, created_at', { count: 'exact' })
+      .eq('is_archived', false).eq('location_lower', clean).order('created_at', { ascending: false }).limit(limit);
     if (before) q = q.lt('created_at', before);
     const { data, count, error } = await q;
     if (error) throw new Error(friendly(error.message));
     return { posts: data || [], count: count || 0 };
+  },
+
+  async searchPosts(q) {
+    const clean = q.trim();
+    if (!clean) return [];
+    return chk(await sb.from('posts')
+      .select('id, image_url, media_type, media_items, caption, created_at')
+      .eq('is_archived', false).ilike('caption', `%${clean}%`)
+      .order('created_at', { ascending: false }).limit(36));
   },
 
   async getPost(id) {
@@ -421,24 +492,34 @@ export const api = {
     return (await decorate([row]))[0];
   },
 
-  async createPost({ blob, videoFile = null, durationSec = null, caption = '', filter = 'normal', location = '', tags = [] }) {
+  async createPost({ blob, mediaBlobs = null, videoFile = null, durationSec = null, caption = '', filter = 'normal', location = '', tags = [], music = null }) {
     requireMe();
-    const img = await uploadMedia(blob, `${crypto.randomUUID()}.jpg`, 'image/jpeg');
+    let firstImg, mediaItems = [];
+    if (mediaBlobs && mediaBlobs.length > 1) {
+      const uploads = await Promise.all(
+        mediaBlobs.map(item => uploadMedia(item.blob, `${crypto.randomUUID()}.jpg`, 'image/jpeg')
+          .then(u => ({ url: u.url, path: u.path, filter: item.filter || filter })))
+      );
+      firstImg = { url: uploads[0].url, path: uploads[0].path };
+      mediaItems = uploads;
+    } else {
+      firstImg = await uploadMedia(blob, `${crypto.randomUUID()}.jpg`, 'image/jpeg');
+    }
     let videoUrl = null, videoPath = null, mediaType = 'image';
     if (videoFile) {
       const ext = (videoFile.name?.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
       const mime = videoFile.type || (ext === 'webm' ? 'video/webm' : ext === 'mov' ? 'video/quicktime' : 'video/mp4');
       const vid = await uploadMedia(videoFile, `${crypto.randomUUID()}.${ext}`, mime);
-      videoUrl = vid.url;
-      videoPath = vid.path;
-      mediaType = 'video';
+      videoUrl = vid.url; videoPath = vid.path; mediaType = 'video';
     }
     const hashtags = extractHashtags(caption);
     const row = chk(await sb.from('posts')
       .insert({
         user_id: me.id,
-        image_url: img.url,
-        image_path: img.path,
+        image_url: firstImg.url,
+        image_path: firstImg.path,
+        media_items: mediaItems,
+        music: music || null,
         caption: caption || null,
         filter,
         location: location || null,
@@ -451,13 +532,10 @@ export const api = {
       .select('id').single());
 
     if (tags && tags.length) {
-      const tagRows = tags.map(t => ({
-        post_id: row.id,
-        tagged_user_id: t.user.id,
-        x: Number(t.x.toFixed(4)),
-        y: Number(t.y.toFixed(4)),
-      }));
-      await sb.from('post_tags').insert(tagRows);
+      await sb.from('post_tags').insert(tags.map(t => ({
+        post_id: row.id, tagged_user_id: t.user.id,
+        x: Number(t.x.toFixed(4)), y: Number(t.y.toFixed(4)),
+      })));
     }
     return row.id;
   },
@@ -472,13 +550,35 @@ export const api = {
     return (await decorate([row]))[0];
   },
 
+  async togglePinPost(id, pinned) {
+    requireMe();
+    if (pinned) {
+      const { count } = await sb.from('posts').select('id', { count: 'exact', head: true })
+        .eq('user_id', me.id).eq('is_pinned', true).eq('is_archived', false);
+      if ((count || 0) >= 3) throw new Error('You can pin up to 3 posts. Unpin one first.');
+    }
+    chk(await sb.from('posts').update({ is_pinned: !!pinned }).eq('id', id).eq('user_id', me.id));
+  },
+
+  async toggleArchivePost(id, archived) {
+    requireMe();
+    const patch = { is_archived: !!archived };
+    if (archived) patch.is_pinned = false;
+    chk(await sb.from('posts').update(patch).eq('id', id).eq('user_id', me.id));
+  },
+
+  async toggleCommentsDisabled(id, disabled) {
+    requireMe();
+    chk(await sb.from('posts').update({ comments_disabled: !!disabled }).eq('id', id).eq('user_id', me.id));
+  },
+
   async deletePost(id) {
     requireMe();
-    const row = chk(await sb.from('posts').select('image_path, video_path').eq('id', id).eq('user_id', me.id).maybeSingle());
+    const row = chk(await sb.from('posts').select('image_path, video_path, media_items').eq('id', id).eq('user_id', me.id).maybeSingle());
     if (!row) return;
     chk(await sb.from('posts').delete().eq('id', id));
-    const paths = [row.image_path, row.video_path].filter(Boolean);
-    if (paths.length) await sb.storage.from(BUCKET).remove(paths);
+    const paths = [row.image_path, row.video_path, ...(row.media_items || []).map(x => x.path)].filter(Boolean);
+    if (paths.length) await sb.storage.from(BUCKET).remove([...new Set(paths)]);
   },
 
   async addPostTag(postId, userId, x, y) {
@@ -513,10 +613,12 @@ export const api = {
     return chk(rows).map(r => r.u).filter(Boolean).map(u => ({ ...u, is_following: mySet.has(u.id) }));
   },
 
-  async bookmark(postId) {
+  async bookmark(postId, collection = 'All Saved') {
     requireMe();
-    const { error } = await sb.from('bookmarks').insert({ user_id: me.id, post_id: postId });
-    if (error && error.code !== '23505') throw new Error(friendly(error.message));
+    chk(await sb.from('bookmarks').upsert(
+      { user_id: me.id, post_id: postId, collection: collection || 'All Saved' },
+      { onConflict: 'user_id,post_id' }
+    ));
   },
 
   async unbookmark(postId) {
@@ -565,35 +667,28 @@ export const api = {
     chk(await sb.from('comments').delete().eq('id', id));
   },
 
-  // Activity -> You: likes, comments, follows, and photo tags on your stuff
   async getActivity() {
     requireMe();
     const [likes, comments, follows, tags] = await Promise.all([
       sb.from('likes').select(`created_at, user:profiles!likes_user_id_fkey(${USER_COLS}), post:posts!likes_post_id_fkey!inner(id, image_url, user_id)`)
-        .eq('post.user_id', me.id).neq('user_id', me.id)
-        .order('created_at', { ascending: false }).limit(40),
+        .eq('post.user_id', me.id).neq('user_id', me.id).order('created_at', { ascending: false }).limit(40),
       sb.from('comments').select(`body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS}), post:posts!comments_post_id_fkey!inner(id, image_url, user_id)`)
-        .eq('post.user_id', me.id).neq('user_id', me.id)
-        .order('created_at', { ascending: false }).limit(40),
+        .eq('post.user_id', me.id).neq('user_id', me.id).order('created_at', { ascending: false }).limit(40),
       sb.from('follows').select(`created_at, user:profiles!follows_follower_id_fkey(${USER_COLS})`)
-        .eq('following_id', me.id)
-        .order('created_at', { ascending: false }).limit(40),
+        .eq('following_id', me.id).order('created_at', { ascending: false }).limit(40),
       sb.from('post_tags').select(`created_at, post:posts!post_tags_post_id_fkey!inner(id, image_url, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
-        .eq('tagged_user_id', me.id)
-        .order('created_at', { ascending: false }).limit(20),
+        .eq('tagged_user_id', me.id).order('created_at', { ascending: false }).limit(20),
     ]);
     const items = [
       ...chk(likes).map(r => ({ type: 'like', ...r })),
       ...chk(comments).map(r => ({ type: 'comment', ...r })),
       ...chk(follows).map(r => ({ type: 'follow', ...r })),
-      ...chk(tags)
-        .filter(r => r.post?.user && r.post.user.id !== me.id)
+      ...chk(tags).filter(r => r.post?.user && r.post.user.id !== me.id)
         .map(r => ({ type: 'tag', created_at: r.created_at, user: r.post.user, post: { id: r.post.id, image_url: r.post.image_url } })),
     ];
     return items.sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 60);
   },
 
-  // Activity -> Following: classic 2014 social feed of what friends liked, commented, or followed
   async getFollowingActivity() {
     requireMe();
     const followingIds = [...(await getMyFollowingSet())];
@@ -627,39 +722,199 @@ export const api = {
 
   async searchHashtags(q = '') {
     const clean = q.toLowerCase().replace(/[^a-z0-9_]/g, '').trim();
-    const rows = chk(await sb.from('posts').select('hashtags').order('created_at', { ascending: false }).limit(250));
+    const rows = chk(await sb.from('posts').select('hashtags').eq('is_archived', false).order('created_at', { ascending: false }).limit(250));
     const counts = new Map();
     for (const r of rows) {
       for (const t of (r.hashtags || [])) {
         if (!clean || t.includes(clean)) counts.set(t, (counts.get(t) || 0) + 1);
       }
     }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 25)
-      .map(([tag, count]) => ({ tag, count }));
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 25).map(([tag, count]) => ({ tag, count }));
   },
 
   async searchLocations(q = '') {
     const clean = q.toLowerCase().trim();
     let query = sb.from('posts').select('location, location_lower')
-      .not('location', 'is', null).order('created_at', { ascending: false }).limit(250);
+      .eq('is_archived', false).not('location', 'is', null).order('created_at', { ascending: false }).limit(250);
     if (clean) query = query.ilike('location', `%${clean}%`);
     const rows = chk(await query);
-    const counts = new Map();
-    const labels = new Map();
+    const counts = new Map(), labels = new Map();
     for (const r of rows) {
       const k = r.location_lower || r.location.toLowerCase();
       counts.set(k, (counts.get(k) || 0) + 1);
       if (!labels.has(k)) labels.set(k, r.location);
     }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 25)
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25)
       .map(([k, count]) => ({ location: labels.get(k), count }));
   },
 
-  // ---------- Direct Messages (Retrogram Direct) ----------
+  // ---------- Music Search (Apple iTunes 30s previews) ----------
+  async searchMusic(term) {
+    const q = term.trim();
+    if (!q) return [];
+    const res = await fetch(`https://itunes.apple.com/search?media=music&entity=song&limit=12&term=${encodeURIComponent(q)}`);
+    if (!res.ok) throw new Error('Couldn’t reach music search right now.');
+    const json = await res.json();
+    return (json.results || []).filter(t => t.previewUrl).map(t => ({
+      track: t.trackName,
+      artist: t.artistName,
+      previewUrl: t.previewUrl,
+      artworkUrl: t.artworkUrl100 || t.artworkUrl60 || '',
+    }));
+  },
+
+  // ---------- Stories, Close Friends & Highlights ----------
+  async getStoriesFeed() {
+    requireMe();
+    const [followingSet, mutedSet] = await Promise.all([getMyFollowingSet(), getMutedSet()]);
+    const ids = [me.id, ...[...followingSet].filter(id => !mutedSet.has(id))];
+    const nowIso = new Date().toISOString();
+    const [storiesRes, viewsRes] = await Promise.all([
+      sb.from('stories')
+        .select(`id, user_id, image_url, caption, filter, music, close_friends_only, expires_at, created_at,
+                 user:profiles!stories_user_id_fkey(${USER_COLS})`)
+        .in('user_id', ids).gt('expires_at', nowIso)
+        .order('created_at', { ascending: true }).limit(150),
+      sb.from('story_views').select('story_id').eq('viewer_id', me.id),
+    ]);
+    const viewed = new Set(chk(viewsRes).map(v => v.story_id));
+    const grouped = new Map();
+    for (const s of chk(storiesRes)) {
+      if (!s.user) continue;
+      if (!grouped.has(s.user_id)) {
+        grouped.set(s.user_id, { user: s.user, stories: [], hasUnseen: false, hasCloseFriends: false });
+      }
+      const g = grouped.get(s.user_id);
+      const seen = viewed.has(s.id) || s.user_id === me.id;
+      g.stories.push({ ...s, seen });
+      if (!seen) g.hasUnseen = true;
+      if (s.close_friends_only) g.hasCloseFriends = true;
+    }
+    const list = [...grouped.values()];
+    list.sort((a, b) => (a.user.id === me.id ? -1 : b.user.id === me.id ? 1 : (b.hasUnseen - a.hasUnseen)));
+    return list;
+  },
+
+  async createStory({ blob, caption = '', filter = 'normal', music = null, closeFriendsOnly = false }) {
+    requireMe();
+    const up = await uploadMedia(blob, `story-${crypto.randomUUID()}.jpg`, 'image/jpeg');
+    return chk(await sb.from('stories')
+      .insert({
+        user_id: me.id, image_url: up.url, image_path: up.path,
+        caption: caption || null, filter, music: music || null, close_friends_only: !!closeFriendsOnly,
+      })
+      .select(`id, user_id, image_url, caption, filter, music, close_friends_only, expires_at, created_at`)
+      .single());
+  },
+
+  async deleteStory(id) {
+    requireMe();
+    const row = chk(await sb.from('stories').select('image_path').eq('id', id).eq('user_id', me.id).maybeSingle());
+    if (!row) return;
+    chk(await sb.from('stories').delete().eq('id', id));
+    if (row.image_path) await sb.storage.from(BUCKET).remove([row.image_path]);
+  },
+
+  async markStoryViewed(storyId) {
+    if (!me) return;
+    await sb.from('story_views').upsert({ story_id: storyId, viewer_id: me.id }, { onConflict: 'story_id,viewer_id' });
+  },
+
+  async getStoryViews(storyId) {
+    requireMe();
+    const rows = chk(await sb.from('story_views')
+      .select(`viewed_at, user:profiles!story_views_viewer_id_fkey(${USER_COLS})`)
+      .eq('story_id', storyId).order('viewed_at', { ascending: false }));
+    return rows.filter(r => r.user && r.user.id !== me.id);
+  },
+
+  async getMyAllStories() {
+    requireMe();
+    return chk(await sb.from('stories')
+      .select('id, image_url, caption, created_at')
+      .eq('user_id', me.id).order('created_at', { ascending: false }).limit(60));
+  },
+
+  async getCloseFriends() {
+    requireMe();
+    const rows = chk(await sb.from('close_friends')
+      .select(`u:profiles!close_friends_friend_id_fkey(${USER_COLS})`)
+      .eq('user_id', me.id).order('created_at', { ascending: false }));
+    return rows.map(r => r.u).filter(Boolean);
+  },
+
+  async addCloseFriend(friendId) {
+    requireMe();
+    const { error } = await sb.from('close_friends').insert({ user_id: me.id, friend_id: friendId });
+    if (error && error.code !== '23505') throw new Error(friendly(error.message));
+  },
+
+  async removeCloseFriend(friendId) {
+    requireMe();
+    chk(await sb.from('close_friends').delete().eq('user_id', me.id).eq('friend_id', friendId));
+  },
+
+  async getHighlights(userId) {
+    const rows = chk(await sb.from('story_highlights')
+      .select(`id, title, cover_url, created_at,
+               items:story_highlight_items(story:stories(id, user_id, image_url, caption, filter, music, close_friends_only, created_at, user:profiles!stories_user_id_fkey(${USER_COLS})))`)
+      .eq('user_id', userId).order('created_at', { ascending: false }));
+    return rows.map(h => ({
+      id: h.id, title: h.title, cover_url: h.cover_url,
+      stories: (h.items || []).map(x => x.story).filter(Boolean),
+    }));
+  },
+
+  async createHighlight({ title, storyIds, coverUrl }) {
+    requireMe();
+    const h = chk(await sb.from('story_highlights')
+      .insert({ user_id: me.id, title: title.trim(), cover_url: coverUrl })
+      .select('id').single());
+    if (storyIds?.length) {
+      await sb.from('story_highlight_items').insert(storyIds.map(sid => ({ highlight_id: h.id, story_id: sid })));
+    }
+    return h.id;
+  },
+
+  async addStoryToHighlight(highlightId, storyId) {
+    requireMe();
+    const { error } = await sb.from('story_highlight_items').insert({ highlight_id: highlightId, story_id: storyId });
+    if (error && error.code !== '23505') throw new Error(friendly(error.message));
+  },
+
+  async deleteHighlight(highlightId) {
+    requireMe();
+    chk(await sb.from('story_highlights').delete().eq('id', highlightId).eq('user_id', me.id));
+  },
+
+  // ---------- Inbox Notes ----------
+  async getNotes() {
+    requireMe();
+    const [followingSet, mutedSet] = await Promise.all([getMyFollowingSet(), getMutedSet()]);
+    const ids = [me.id, ...[...followingSet].filter(id => !mutedSet.has(id))];
+    const rows = chk(await sb.from('notes')
+      .select(`user_id, body, expires_at, created_at, user:profiles!notes_user_id_fkey(${USER_COLS})`)
+      .in('user_id', ids).gt('expires_at', new Date().toISOString())
+      .order('created_at', { ascending: false }));
+    return rows.filter(r => r.user).sort((a, b) => (a.user_id === me.id ? -1 : b.user_id === me.id ? 1 : 0));
+  },
+
+  async setNote(body) {
+    requireMe();
+    const exp = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    chk(await sb.from('notes').upsert(
+      { user_id: me.id, body: body.trim(), expires_at: exp, created_at: new Date().toISOString() },
+      { onConflict: 'user_id' }
+    ));
+  },
+
+  async clearNote() {
+    requireMe();
+    chk(await sb.from('notes').delete().eq('user_id', me.id));
+  },
+
+  // ---------- Direct Messages ----------
   async getDirectUnreadCount() {
     if (!me) return 0;
     const { count } = await sb.from('direct_messages')
@@ -682,11 +937,8 @@ export const api = {
       const peer = m.sender_id === me.id ? m.recipient : m.sender;
       if (!peer) continue;
       const isUnread = m.recipient_id === me.id && !m.read_at;
-      if (!map.has(peer.id)) {
-        map.set(peer.id, { user: peer, last: m, unread: isUnread ? 1 : 0 });
-      } else if (isUnread) {
-        map.get(peer.id).unread++;
-      }
+      if (!map.has(peer.id)) map.set(peer.id, { user: peer, last: m, unread: isUnread ? 1 : 0 });
+      else if (isUnread) map.get(peer.id).unread++;
     }
     return [...map.values()];
   },
@@ -696,14 +948,13 @@ export const api = {
     const [peerRes, msgsRes] = await Promise.all([
       sb.from('profiles').select(USER_COLS).eq('id', otherUserId).maybeSingle(),
       sb.from('direct_messages')
-        .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, read_at, liked_by_recipient, created_at,
+        .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, reply_to_id, read_at, liked_by_recipient, reaction, created_at,
                  shared_post:posts!direct_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .or(`and(sender_id.eq.${me.id},recipient_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},recipient_id.eq.${me.id})`)
         .order('created_at', { ascending: true }).limit(150),
     ]);
     const peer = chk(peerRes);
     const messages = chk(msgsRes);
-    // Mark incoming unread messages as read
     const unreadIds = messages.filter(m => m.recipient_id === me.id && !m.read_at).map(m => m.id);
     if (unreadIds.length) {
       await sb.from('direct_messages').update({ read_at: new Date().toISOString() }).in('id', unreadIds);
@@ -721,14 +972,8 @@ export const api = {
   subscribeDirect(onChange) {
     if (!me) return () => {};
     const ch = sb.channel(`dm-${me.id}-${Date.now()}`)
-      .on('postgres_changes', {
-        event: '*', schema: 'public', table: 'direct_messages',
-        filter: `recipient_id=eq.${me.id}`,
-      }, payload => onChange(payload))
-      .on('postgres_changes', {
-        event: '*', schema: 'public', table: 'direct_messages',
-        filter: `sender_id=eq.${me.id}`,
-      }, payload => onChange(payload))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${me.id}` }, p => onChange(p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages', filter: `sender_id=eq.${me.id}` }, p => onChange(p))
       .subscribe();
     return () => { try { sb.removeChannel(ch); } catch {} };
   },
@@ -738,9 +983,15 @@ export const api = {
     chk(await sb.from('direct_messages').delete().eq('id', id).eq('sender_id', me.id));
   },
 
-  async toggleDirectHeart(id, liked) {
+  async reactDirectMessage(id, emoji) {
     requireMe();
-    chk(await sb.from('direct_messages').update({ liked_by_recipient: !!liked }).eq('id', id).eq('recipient_id', me.id));
+    chk(await sb.from('direct_messages')
+      .update({ reaction: emoji || null, liked_by_recipient: emoji === '♥' })
+      .eq('id', id).eq('recipient_id', me.id));
+  },
+
+  async toggleDirectHeart(id, liked) {
+    return this.reactDirectMessage(id, liked ? '♥' : null);
   },
 
   subscribeDirectTyping(otherUserId, onTyping) {
@@ -763,7 +1014,7 @@ export const api = {
     };
   },
 
-  async sendDirectMessage({ recipientId, body = '', imageBlob = null, sharedPostId = null }) {
+  async sendDirectMessage({ recipientId, body = '', imageBlob = null, sharedPostId = null, replyToId = null }) {
     requireMe();
     let imageUrl = null, imagePath = null;
     if (imageBlob) {
@@ -778,21 +1029,116 @@ export const api = {
         image_url: imageUrl,
         image_path: imagePath,
         shared_post_id: sharedPostId || null,
+        reply_to_id: replyToId || null,
       })
-      .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, read_at, liked_by_recipient, created_at,
+      .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, reply_to_id, read_at, liked_by_recipient, reaction, created_at,
                shared_post:posts!direct_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
       .single());
+  },
+
+  // ---------- Group Chats ----------
+  async createGroupChat({ name, memberIds }) {
+    requireMe();
+    const g = chk(await sb.from('group_chats')
+      .insert({ name: name.trim(), created_by: me.id })
+      .select('id, name, created_at').single());
+    const allIds = [...new Set([me.id, ...(memberIds || [])])];
+    chk(await sb.from('group_members').insert(allIds.map(uid => ({ group_id: g.id, user_id: uid }))));
+    return g;
+  },
+
+  async getGroupInbox() {
+    requireMe();
+    const memberships = chk(await sb.from('group_members')
+      .select('group:group_chats!inner(id, name, created_at)')
+      .eq('user_id', me.id));
+    const groups = memberships.map(m => m.group).filter(Boolean);
+    if (!groups.length) return [];
+    const gids = groups.map(g => g.id);
+    const [memRes, msgRes] = await Promise.all([
+      sb.from('group_members').select(`group_id, user:profiles!group_members_user_id_fkey(${USER_COLS})`).in('group_id', gids),
+      sb.from('group_messages').select('id, group_id, body, image_url, shared_post_id, created_at').in('group_id', gids)
+        .order('created_at', { ascending: false }).limit(120),
+    ]);
+    const memMap = new Map();
+    for (const r of chk(memRes)) {
+      if (!r.user) continue;
+      const arr = memMap.get(r.group_id) || [];
+      arr.push(r.user); memMap.set(r.group_id, arr);
+    }
+    const lastMap = new Map();
+    for (const m of chk(msgRes)) {
+      if (!lastMap.has(m.group_id)) lastMap.set(m.group_id, m);
+    }
+    return groups.map(g => ({
+      ...g,
+      members: memMap.get(g.id) || [],
+      last: lastMap.get(g.id) || null,
+    })).sort((a, b) => (b.last?.created_at || b.created_at).localeCompare(a.last?.created_at || a.created_at));
+  },
+
+  async getGroupThread(groupId) {
+    requireMe();
+    const [gRes, mRes, msgRes] = await Promise.all([
+      sb.from('group_chats').select('id, name, created_by, created_at').eq('id', groupId).maybeSingle(),
+      sb.from('group_members').select(`user:profiles!group_members_user_id_fkey(${USER_COLS})`).eq('group_id', groupId),
+      sb.from('group_messages')
+        .select(`id, group_id, sender_id, body, image_url, shared_post_id, reply_to_id, reaction, created_at,
+                 sender:profiles!group_messages_sender_id_fkey(${USER_COLS}),
+                 shared_post:posts!group_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
+        .eq('group_id', groupId).order('created_at', { ascending: true }).limit(150),
+    ]);
+    return { group: chk(gRes), members: chk(mRes).map(r => r.user).filter(Boolean), messages: chk(msgRes) };
+  },
+
+  async sendGroupMessage({ groupId, body = '', imageBlob = null, sharedPostId = null, replyToId = null }) {
+    requireMe();
+    let imageUrl = null, imagePath = null;
+    if (imageBlob) {
+      const up = await uploadMedia(imageBlob, `grp-${crypto.randomUUID()}.jpg`, 'image/jpeg');
+      imageUrl = up.url; imagePath = up.path;
+    }
+    return chk(await sb.from('group_messages')
+      .insert({
+        group_id: groupId, sender_id: me.id,
+        body: body.trim() || null, image_url: imageUrl, image_path: imagePath,
+        shared_post_id: sharedPostId || null, reply_to_id: replyToId || null,
+      })
+      .select(`id, group_id, sender_id, body, image_url, shared_post_id, reply_to_id, reaction, created_at,
+               sender:profiles!group_messages_sender_id_fkey(${USER_COLS}),
+               shared_post:posts!group_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
+      .single());
+  },
+
+  async reactGroupMessage(id, emoji) {
+    requireMe();
+    chk(await sb.from('group_messages').update({ reaction: emoji || null }).eq('id', id));
+  },
+
+  async deleteGroupMessage(id) {
+    requireMe();
+    chk(await sb.from('group_messages').delete().eq('id', id).eq('sender_id', me.id));
+  },
+
+  async leaveGroup(groupId) {
+    requireMe();
+    chk(await sb.from('group_members').delete().eq('group_id', groupId).eq('user_id', me.id));
+  },
+
+  subscribeGroup(groupId, onChange) {
+    if (!me) return () => {};
+    const ch = sb.channel(`grp-${groupId}-${Date.now()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_messages', filter: `group_id=eq.${groupId}` }, p => onChange(p))
+      .subscribe();
+    return () => { try { sb.removeChannel(ch); } catch {} };
   },
 
   // ---------- Moderation / Safety ----------
   async submitReport({ targetType, targetId, reason, details = '' }) {
     requireMe();
     chk(await sb.from('reports').insert({
-      reporter_id: me.id,
-      target_type: targetType,
-      target_id: targetId,
-      reason,
-      details: details.trim() || null,
+      reporter_id: me.id, target_type: targetType, target_id: targetId,
+      reason, details: details.trim() || null,
     }));
   },
 };

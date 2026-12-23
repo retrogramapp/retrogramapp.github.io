@@ -1,9 +1,9 @@
-import { api, DEMO } from './api.js?v=9';
-import { APP_NAME, TAGLINE } from './config.js?v=9';
+import { api, DEMO } from './api.js?v=10';
+import { APP_NAME, TAGLINE } from './config.js?v=10';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=9';
+} from './filters.js?v=10';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -147,12 +147,17 @@ function closeModal() {
 }
 $modal.addEventListener('click', e => { if (e.target === $modal) closeModal(); });
 
-function openSheet(title, items) {
+function openSheet(title, items, { reactions = null } = {}) {
   $modal.className = 'modal-root';
+  const rxHtml = reactions ? `
+    <div class="react-row">
+      ${reactions.list.map(em => `<button type="button" data-rx="${esc(em)}" style="${reactions.current === em ? 'background:var(--accent-2-soft)' : ''}">${em}</button>`).join('')}
+    </div>` : '';
   $modal.innerHTML = `
     <div class="sheet">
       <div class="sheet-group">
         ${title ? `<div class="sheet-title">${esc(title)}</div>` : ''}
+        ${rxHtml}
         ${items.map((it, i) => `<button type="button" class="sheet-item ${it.danger ? 'danger' : ''}" data-idx="${i}">${esc(it.label)}</button>`).join('')}
       </div>
       <div class="sheet-group">
@@ -160,6 +165,13 @@ function openSheet(title, items) {
       </div>
     </div>`;
   $modal.hidden = false;
+  $modal.querySelectorAll('[data-rx]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const em = btn.dataset.rx;
+      closeModal();
+      reactions.onPick(reactions.current === em ? null : em);
+    });
+  });
   $modal.querySelectorAll('.sheet-item').forEach(btn => {
     btn.addEventListener('click', () => {
       const idx = btn.dataset.idx;
@@ -614,6 +626,659 @@ function openPickUserModal(title, onPick) {
 }
 
 // ---------------------------------------------------------------
+// Shared Music Audio Controller (Apple iTunes 30s Previews)
+// ---------------------------------------------------------------
+let activeAudio = null, activeAudioUrl = '', activeAudioBtn = null, activeAudioIdle = '♪ Play';
+
+function stopAllMusic() {
+  if (activeAudio) {
+    try { activeAudio.pause(); } catch {}
+    activeAudio = null;
+  }
+  if (activeAudioBtn) {
+    activeAudioBtn.classList.remove('playing');
+    activeAudioBtn.textContent = activeAudioIdle;
+    activeAudioBtn = null;
+  }
+  activeAudioUrl = '';
+}
+
+function toggleMusicPreview(url, btn, playingText = '❚❚ Playing', idleText = '♪ Play') {
+  if (!url) return toast('No audio preview available for this track.');
+  if (activeAudio && activeAudioUrl === url) {
+    stopAllMusic();
+    return;
+  }
+  stopAllMusic();
+  const audio = new Audio(url);
+  audio.volume = 0.85;
+  activeAudio = audio;
+  activeAudioUrl = url;
+  activeAudioBtn = btn || null;
+  activeAudioIdle = idleText;
+  if (btn) {
+    btn.classList.add('playing');
+    btn.textContent = playingText;
+  }
+  audio.addEventListener('ended', stopAllMusic);
+  audio.addEventListener('error', () => { stopAllMusic(); toast('Couldn’t play song preview.'); });
+  audio.play().catch(() => { stopAllMusic(); toast('Tap again to play preview.'); });
+}
+
+// ---------------------------------------------------------------
+// v5 Modals: Music Picker, Save Collection, Stories, Highlights, Notes, Group Chat
+// ---------------------------------------------------------------
+function openMusicPickerModal(onPick) {
+  stopAllMusic();
+  const card = openModalCard(`
+    <h3>Add Music ♪</h3>
+    <p class="modal-sub">Search songs for a 30-second audio preview on your post or story.</p>
+    <div class="search" style="margin:0 -16px"><input id="mus-q" type="search" placeholder="Search song or artist…" autocomplete="off"></div>
+    <div class="loc-quick" id="mus-quick" style="margin-top:8px">
+      <button type="button" data-mq="Daft Punk">Daft Punk</button>
+      <button type="button" data-mq="Arctic Monkeys">Arctic Monkeys</button>
+      <button type="button" data-mq="Frank Ocean">Frank Ocean</button>
+      <button type="button" data-mq="Lana Del Rey">Lana Del Rey</button>
+      <button type="button" data-mq="Tame Impala">Tame Impala</button>
+    </div>
+    <div class="modal-list" id="mus-list"><div class="empty small"><p>Search any song or pick an artist above.</p></div></div>
+    <div style="margin-top:10px"><button type="button" class="btn wide" id="mus-cancel">Cancel</button></div>`);
+
+  const listEl = $('#mus-list', card);
+  const qInp = $('#mus-q', card);
+  let tracks = [];
+
+  const run = async term => {
+    const q = term.trim();
+    if (!q) return;
+    listEl.innerHTML = spinner();
+    try {
+      tracks = await api.searchMusic(q);
+      listEl.innerHTML = tracks.length
+        ? tracks.map((tr, i) => `
+          <div class="song-row">
+            <img src="${esc(tr.artworkUrl || DEFAULT_AVATAR)}" alt="">
+            <div class="song-row-info"><b>${esc(tr.track)}</b><small>${esc(tr.artist)}</small></div>
+            <button type="button" class="btn sm" data-mplay="${i}">▶</button>
+            <button type="button" class="btn sm primary" data-muse="${i}">Use</button>
+          </div>`).join('')
+        : '<div class="empty small"><p>No songs with previews found.</p></div>';
+    } catch (err) {
+      listEl.innerHTML = `<div class="empty small"><p>${esc(err.message)}</p></div>`;
+    }
+  };
+
+  let timer = 0;
+  qInp.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => run(qInp.value), 320);
+  });
+  $('#mus-quick', card).addEventListener('click', e => {
+    const b = e.target.closest('[data-mq]');
+    if (!b) return;
+    qInp.value = b.dataset.mq;
+    run(b.dataset.mq);
+  });
+  listEl.addEventListener('click', e => {
+    const pb = e.target.closest('[data-mplay]');
+    if (pb) {
+      const tr = tracks[+pb.dataset.mplay];
+      if (tr) toggleMusicPreview(tr.previewUrl, pb, '❚❚', '▶');
+      return;
+    }
+    const ub = e.target.closest('[data-muse]');
+    if (ub) {
+      const tr = tracks[+ub.dataset.muse];
+      stopAllMusic();
+      closeModal();
+      haptic('light');
+      if (tr) onPick(tr);
+    }
+  });
+  $('#mus-cancel', card).addEventListener('click', () => { stopAllMusic(); closeModal(); });
+}
+
+async function openSaveCollectionModal(post, articleEl) {
+  const card = openModalCard(`
+    <h3>Save to Collection</h3>
+    <p class="modal-sub">Organize your saved posts into folders.</p>
+    <div id="sc-pills" style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px">${spinner()}</div>
+    <form class="form" id="sc-form" style="padding:0">
+      <label>Or create a new collection
+        <input id="sc-new" type="text" maxlength="40" placeholder="e.g. Travel, Outfits, Recipes">
+      </label>
+      <div class="row" style="padding:0">
+        <button type="button" class="btn" id="sc-cancel">Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>`);
+  $('#sc-cancel', card).addEventListener('click', closeModal);
+
+  const saveTo = async col => {
+    const clean = (col || 'All Saved').trim() || 'All Saved';
+    try {
+      await api.bookmark(post.id, clean);
+      post.bookmarked_by_me = true;
+      post.saved_collection = clean;
+      if (articleEl) $('.save', articleEl)?.classList.add('on');
+      closeModal();
+      haptic('success');
+      toast(`Saved to "${clean}"`);
+    } catch (err) { toast(err.message); }
+  };
+
+  try {
+    const { collections } = await api.getSavedPosts();
+    const names = [...new Set(['All Saved', ...collections.map(c => c.name), 'Favorites', 'Inspiration'])];
+    $('#sc-pills', card).innerHTML = names.map(name => `
+      <button type="button" class="col-pill ${post.saved_collection === name ? 'on' : ''}" data-col="${esc(name)}">${esc(name)}</button>`).join('');
+  } catch {
+    $('#sc-pills', card).innerHTML = '<button type="button" class="col-pill on" data-col="All Saved">All Saved</button>';
+  }
+  $('#sc-pills', card).addEventListener('click', e => {
+    const b = e.target.closest('[data-col]');
+    if (b) saveTo(b.dataset.col);
+  });
+  $('#sc-form', card).addEventListener('submit', e => {
+    e.preventDefault();
+    saveTo($('#sc-new', card).value);
+  });
+}
+
+function openCreateStoryModal(onCreated) {
+  let src = null, filter = 'normal', music = null;
+  const crop = { zoom: 1, x: 0.5, y: 0.5 };
+  const STORY_FILTERS = ['normal', 'clarendon', 'warm', 'valencia', 'lofi', 'nashville', 'aden', 'bw'];
+
+  const card = openModalCard(`
+    <h3>Share to Your Story</h3>
+    <p class="modal-sub">Disappears after 24 hours unless added to a Profile Highlight.</p>
+    <input type="file" id="st-file" accept="image/*" hidden>
+    <div id="st-pick" style="text-align:center;padding:18px 0">
+      <button type="button" class="btn primary" id="st-choose">Choose Photo</button>
+    </div>
+    <div id="st-edit" hidden>
+      <div class="crop-circle-wrap" id="st-wrap" style="width:260px;height:260px">
+        <canvas id="st-cv" width="480" height="480"></canvas>
+      </div>
+      <div class="loc-quick" id="st-filters" style="margin-bottom:10px">
+        ${STORY_FILTERS.map(k => `<button type="button" data-sf="${k}" style="${k === 'normal' ? 'border-color:var(--accent-2);color:var(--accent-2);font-weight:bold' : ''}">${esc(FILTERS[k]?.label || k)}</button>`).join('')}
+      </div>
+      <div class="form" style="padding:0;gap:10px">
+        <input id="st-cap" type="text" maxlength="160" placeholder="Add a story caption…">
+        <div id="st-mus-slot">
+          <button type="button" class="btn sm" id="st-add-mus">♪ Add Music</button>
+        </div>
+        <label class="toggle-row" style="padding:2px 0">
+          <span>Close Friends Only<small>Share with green ring to your Close Friends list</small></span>
+          <input type="checkbox" class="ios-switch" id="st-cf">
+        </label>
+        <div class="row" style="padding:0">
+          <button type="button" class="btn" id="st-cancel">Cancel</button>
+          <button type="button" class="btn primary" id="st-share">Share Story</button>
+        </div>
+      </div>
+    </div>`);
+
+  const cv = $('#st-cv', card);
+  const draw = () => {
+    if (!src) return;
+    const c = renderSquare(src, 480, filter, crop);
+    cv.getContext('2d').drawImage(c, 0, 0);
+  };
+  const renderMusSlot = () => {
+    const slot = $('#st-mus-slot', card);
+    if (!music) {
+      slot.innerHTML = '<button type="button" class="btn sm" id="st-add-mus">♪ Add Music</button>';
+      $('#st-add-mus', slot).addEventListener('click', pickMus);
+    } else {
+      slot.innerHTML = `<div class="music-picked">
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>♪ ${esc(music.track)}</b> — ${esc(music.artist)}</span>
+        <button type="button" class="link-btn" id="st-rm-mus" style="color:var(--like)">Remove</button>
+      </div>`;
+      $('#st-rm-mus', slot).addEventListener('click', () => { music = null; renderMusSlot(); });
+    }
+  };
+  const pickMus = () => {
+    // Save current card values then re-attach music picker inline inside a temporary overlay
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-root centered';
+    overlay.style.zIndex = '70';
+    overlay.innerHTML = `<div class="modal-card">
+      <h3>Add Story Music ♪</h3>
+      <div class="search" style="margin:0 -16px"><input id="sm-q" type="search" placeholder="Search song or artist…" autocomplete="off"></div>
+      <div class="modal-list" id="sm-list"><div class="empty small"><p>Type a song or artist name.</p></div></div>
+      <div style="margin-top:10px"><button type="button" class="btn wide" id="sm-close">Back</button></div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const listEl = $('#sm-list', overlay);
+    let tracks = [], tmr = 0;
+    $('#sm-q', overlay).addEventListener('input', e => {
+      clearTimeout(tmr);
+      const q = e.target.value.trim();
+      if (!q) return;
+      tmr = setTimeout(async () => {
+        listEl.innerHTML = spinner();
+        try {
+          tracks = await api.searchMusic(q);
+          listEl.innerHTML = tracks.length ? tracks.map((tr, i) => `
+            <div class="song-row">
+              <img src="${esc(tr.artworkUrl || DEFAULT_AVATAR)}" alt="">
+              <div class="song-row-info"><b>${esc(tr.track)}</b><small>${esc(tr.artist)}</small></div>
+              <button type="button" class="btn sm primary" data-smu="${i}">Use</button>
+            </div>`).join('') : '<div class="empty small"><p>No songs found.</p></div>';
+        } catch (err) { listEl.innerHTML = `<div class="empty small"><p>${esc(err.message)}</p></div>`; }
+      }, 300);
+    });
+    listEl.addEventListener('click', e => {
+      const b = e.target.closest('[data-smu]');
+      if (!b) return;
+      music = tracks[+b.dataset.smu];
+      overlay.remove();
+      renderMusSlot();
+    });
+    $('#sm-close', overlay).addEventListener('click', () => overlay.remove());
+  };
+
+  $('#st-choose', card).addEventListener('click', () => $('#st-file', card).click());
+  $('#st-file', card).addEventListener('change', async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try { src = await loadImage(f); } catch (err) { return toast(err.message); }
+    $('#st-pick', card).hidden = true;
+    $('#st-edit', card).hidden = false;
+    draw();
+    bindPanPinch($('#st-wrap', card), () => src, crop, draw);
+    renderMusSlot();
+  });
+  $('#st-filters', card).addEventListener('click', e => {
+    const b = e.target.closest('[data-sf]');
+    if (!b) return;
+    filter = b.dataset.sf;
+    $('#st-filters', card).querySelectorAll('button').forEach(x => {
+      x.style.borderColor = x === b ? 'var(--accent-2)' : '';
+      x.style.color = x === b ? 'var(--accent-2)' : '';
+      x.style.fontWeight = x === b ? 'bold' : '';
+    });
+    draw();
+  });
+  $('#st-cancel', card).addEventListener('click', closeModal);
+  $('#st-share', card).addEventListener('click', async e => {
+    if (!src) return;
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = 'Sharing…';
+    try {
+      const blob = await canvasToBlob(renderSquare(src, 1080, filter, crop), 0.9);
+      await api.createStory({
+        blob,
+        caption: $('#st-cap', card).value.trim(),
+        filter,
+        music,
+        closeFriendsOnly: $('#st-cf', card).checked,
+      });
+      closeModal();
+      haptic('success');
+      toast('Story shared for 24h!');
+      onCreated?.();
+    } catch (err) {
+      toast(err.message);
+      btn.disabled = false; btn.textContent = 'Share Story';
+    }
+  });
+}
+
+function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highlightId = null, onChange = null } = {}) {
+  if (!groups.length) return;
+  stopAllMusic();
+  const me = api.currentUser();
+  let gIdx = startGroupIdx;
+  let sIdx = 0;
+  // Start on first unseen story in this group (unless highlight)
+  if (!isHighlight) {
+    const firstUnseen = groups[gIdx]?.stories.findIndex(s => !s.seen);
+    if (firstUnseen > 0) sIdx = firstUnseen;
+  }
+
+  const root = document.createElement('div');
+  root.className = 'story-viewer';
+  document.body.appendChild(root);
+
+  let timer = 0, paused = false;
+  const close = () => {
+    clearTimeout(timer);
+    stopAllMusic();
+    root.remove();
+  };
+
+  const advance = dir => {
+    clearTimeout(timer);
+    stopAllMusic();
+    const g = groups[gIdx];
+    if (dir > 0) {
+      if (sIdx + 1 < g.stories.length) { sIdx++; render(); }
+      else if (gIdx + 1 < groups.length) { gIdx++; sIdx = 0; render(); }
+      else close();
+    } else {
+      if (sIdx > 0) { sIdx--; render(); }
+      else if (gIdx > 0) { gIdx--; sIdx = Math.max(0, groups[gIdx].stories.length - 1); render(); }
+      else render();
+    }
+  };
+
+  const startTimer = () => {
+    clearTimeout(timer);
+    if (paused) return;
+    timer = setTimeout(() => advance(1), 5500);
+  };
+
+  const render = () => {
+    clearTimeout(timer);
+    stopAllMusic();
+    const g = groups[gIdx];
+    const s = g?.stories?.[sIdx];
+    if (!s) return close();
+    const isMine = me && g.user.id === me.id;
+    if (!isHighlight && !isMine && !s.seen) {
+      s.seen = true;
+      api.markStoryViewed(s.id).catch(() => {});
+    }
+
+    const musHtml = s.music ? `
+      <button type="button" class="music-btn" id="sv-mus" style="position:static;margin-left:auto;margin-right:4px">♪ ${esc(s.music.track)}</button>` : '';
+
+    root.innerHTML = `
+      <div class="sv-bars">
+        ${g.stories.map((_, i) => `<div class="sv-bar ${i < sIdx ? 'done' : i === sIdx ? 'active' : ''}"><i></i></div>`).join('')}
+      </div>
+      <div class="sv-head">
+        <a href="#/u/${esc(g.user.username)}" id="sv-prof" style="display:flex;align-items:center;gap:8px;color:#fffaf3">
+          ${avatar(g.user, 32)}
+          <div><b>${esc(g.user.username)}</b> <span style="opacity:.7;font-size:12px">${timeAgo(s.created_at)}</span></div>
+        </a>
+        ${s.close_friends_only ? '<span class="sv-cf-pill">★ Close Friends</span>' : ''}
+        ${musHtml}
+        <button type="button" class="sv-close" id="sv-close" aria-label="Close">×</button>
+      </div>
+      <div class="sv-stage">
+        <img src="${esc(s.image_url)}" alt="">
+        <div class="sv-tap-l" id="sv-prev"></div>
+        <div class="sv-tap-r" id="sv-next"></div>
+        ${s.caption ? `<div class="sv-caption">${esc(s.caption)}</div>` : ''}
+      </div>
+      <div class="sv-foot" id="sv-foot">
+        ${isMine ? `
+          ${!isHighlight ? '<button type="button" class="btn sm" id="sv-views">👁 Seen by</button>' : ''}
+          ${!isHighlight ? '<button type="button" class="btn sm" id="sv-add-hl">★ Highlight</button>' : ''}
+          <button type="button" class="btn sm danger" id="sv-del" style="margin-left:auto">${isHighlight ? 'Delete Highlight' : 'Delete'}</button>
+        ` : `
+          <form id="sv-reply-form" style="display:flex;flex:1;gap:7px;align-items:center">
+            <input id="sv-reply" type="text" maxlength="400" placeholder="Reply to @${esc(g.user.username)}…" autocomplete="off">
+            <button type="submit" class="btn sm primary">Send</button>
+          </form>
+          <div class="sv-reacts">
+            ${['❤️', '🔥', '😂'].map(em => `<button type="button" data-srx="${em}">${em}</button>`).join('')}
+          </div>
+        `}
+      </div>`;
+
+    // Force bar animation restart
+    const activeBar = $('.sv-bar.active', root);
+    if (activeBar) {
+      activeBar.classList.remove('active');
+      void activeBar.offsetWidth;
+      activeBar.classList.add('active');
+    }
+
+    $('#sv-close', root).addEventListener('click', close);
+    $('#sv-prof', root).addEventListener('click', close);
+    $('#sv-prev', root).addEventListener('click', () => advance(-1));
+    $('#sv-next', root).addEventListener('click', () => advance(1));
+
+    const musBtn = $('#sv-mus', root);
+    if (musBtn && s.music?.previewUrl) {
+      musBtn.addEventListener('click', () => toggleMusicPreview(s.music.previewUrl, musBtn, `❚❚ ${s.music.track}`, `♪ ${s.music.track}`));
+    }
+
+    if (isMine) {
+      $('#sv-views', root)?.addEventListener('click', async () => {
+        paused = true; clearTimeout(timer);
+        const views = await api.getStoryViews(s.id).catch(() => []);
+        const card = openModalCard(`
+          <h3>Seen by (${views.length})</h3>
+          <div class="modal-list">${views.length
+            ? views.map(v => `<div class="user-row">${avatar(v.user, 34)}<span><b>${esc(v.user.username)}</b><small>${timeAgo(v.viewed_at)}</small></span></div>`).join('')
+            : '<div class="empty small"><p>No viewers yet.</p></div>'}</div>
+          <div style="margin-top:10px"><button class="btn wide" id="svv-ok">Close</button></div>`);
+        $('#svv-ok', card).addEventListener('click', () => { closeModal(); paused = false; startTimer(); });
+      });
+
+      $('#sv-add-hl', root)?.addEventListener('click', async () => {
+        paused = true; clearTimeout(timer);
+        const hls = await api.getHighlights(me.id).catch(() => []);
+        const card = openModalCard(`
+          <h3>Add to Highlight</h3>
+          ${hls.length ? `<div class="modal-list">${hls.map(h => `
+            <button type="button" class="user-row" style="width:100%;background:none;border:0;text-align:left" data-hlid="${esc(h.id)}">
+              <img class="avatar" width="36" height="36" src="${esc(h.cover_url || s.image_url)}" alt="">
+              <span><b>${esc(h.title)}</b><small>${plural(h.stories.length, 'story')}</small></span>
+            </button>`).join('')}</div>` : ''}
+          <form class="form" id="svhl-new" style="padding:10px 0 0">
+            <label>Or create new highlight<input id="svhl-title" type="text" maxlength="32" placeholder="e.g. Tampa, Travel, Friends"></label>
+            <div class="row" style="padding:0">
+              <button type="button" class="btn" id="svhl-cancel">Cancel</button>
+              <button type="submit" class="btn primary">Create</button>
+            </div>
+          </form>`);
+        card.addEventListener('click', async ev => {
+          const b = ev.target.closest('[data-hlid]');
+          if (!b) return;
+          try {
+            await api.addStoryToHighlight(b.dataset.hlid, s.id);
+            closeModal(); toast('Added to highlight!'); paused = false; startTimer();
+          } catch (err) { toast(err.message); }
+        });
+        $('#svhl-cancel', card).addEventListener('click', () => { closeModal(); paused = false; startTimer(); });
+        $('#svhl-new', card).addEventListener('submit', async ev => {
+          ev.preventDefault();
+          const title = $('#svhl-title', card).value.trim();
+          if (!title) return;
+          try {
+            await api.createHighlight({ title, storyIds: [s.id], coverUrl: s.image_url });
+            closeModal(); toast(`Highlight "${title}" created!`); paused = false; startTimer();
+          } catch (err) { toast(err.message); }
+        });
+      });
+
+      $('#sv-del', root)?.addEventListener('click', async () => {
+        paused = true; clearTimeout(timer);
+        if (isHighlight && highlightId) {
+          if (!(await openConfirm({ title: 'Delete this highlight from your profile?', confirmLabel: 'Delete Highlight' }))) {
+            paused = false; startTimer(); return;
+          }
+          await api.deleteHighlight(highlightId);
+          close(); toast('Highlight deleted'); onChange?.();
+        } else {
+          if (!(await openConfirm({ title: 'Delete this story?', confirmLabel: 'Delete Story' }))) {
+            paused = false; startTimer(); return;
+          }
+          await api.deleteStory(s.id);
+          close(); toast('Story deleted'); onChange?.();
+        }
+      });
+    } else {
+      const rInp = $('#sv-reply', root);
+      rInp?.addEventListener('focus', () => { paused = true; clearTimeout(timer); });
+      rInp?.addEventListener('blur', () => { paused = false; startTimer(); });
+      $('#sv-reply-form', root)?.addEventListener('submit', async ev => {
+        ev.preventDefault();
+        const txt = rInp.value.trim();
+        if (!txt) return;
+        try {
+          await api.sendDirectMessage({ recipientId: g.user.id, body: `Replied to your story: ${txt}` });
+          rInp.value = '';
+          haptic('success');
+          toast(`Reply sent to @${g.user.username}`);
+        } catch (err) { toast(err.message); }
+      });
+      root.querySelectorAll('[data-srx]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          try {
+            await api.sendDirectMessage({ recipientId: g.user.id, body: `Reacted ${btn.dataset.srx} to your story` });
+            haptic('light');
+            toast(`Sent ${btn.dataset.srx} to @${g.user.username}`);
+          } catch (err) { toast(err.message); }
+        });
+      });
+    }
+
+    startTimer();
+  };
+
+  render();
+}
+
+async function openCreateHighlightModal(onCreated) {
+  const card = openModalCard(`
+    <h3>New Profile Highlight</h3>
+    <p class="modal-sub">Pick stories to save permanently on your profile.</p>
+    <div id="hl-body">${spinner()}</div>`);
+  try {
+    const stories = await api.getMyAllStories();
+    if (!stories.length) {
+      $('#hl-body', card).innerHTML = `
+        <div class="empty small"><p>Share a story first, then save it here as a Highlight.</p></div>
+        <div class="row" style="padding:0">
+          <button type="button" class="btn" id="hl-no">Close</button>
+          <button type="button" class="btn primary" id="hl-new-st">Share Story</button>
+        </div>`;
+      $('#hl-no', card).addEventListener('click', closeModal);
+      $('#hl-new-st', card).addEventListener('click', () => { closeModal(); openCreateStoryModal(onCreated); });
+      return;
+    }
+    const picked = new Set([stories[0].id]);
+    $('#hl-body', card).innerHTML = `
+      <form class="form" id="hl-form" style="padding:0">
+        <label>Highlight Title<input id="hl-title" type="text" maxlength="32" required placeholder="e.g. Tampa, Travel, Summer"></label>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;max-height:220px;overflow-y:auto" id="hl-grid">
+          ${stories.map(st => `
+            <button type="button" data-sid="${esc(st.id)}" style="position:relative;padding:0;border:2.5px solid ${picked.has(st.id) ? 'var(--accent-2)' : 'transparent'};border-radius:5px;overflow:hidden;background:#111">
+              <img src="${esc(st.image_url)}" alt="" style="width:100%;aspect-ratio:1;object-fit:cover">
+            </button>`).join('')}
+        </div>
+        <div class="row" style="padding:0">
+          <button type="button" class="btn" id="hl-cancel">Cancel</button>
+          <button type="submit" class="btn primary">Create</button>
+        </div>
+      </form>`;
+    $('#hl-cancel', card).addEventListener('click', closeModal);
+    $('#hl-grid', card).addEventListener('click', e => {
+      const b = e.target.closest('[data-sid]');
+      if (!b) return;
+      const sid = b.dataset.sid;
+      if (picked.has(sid)) picked.delete(sid); else picked.add(sid);
+      b.style.borderColor = picked.has(sid) ? 'var(--accent-2)' : 'transparent';
+    });
+    $('#hl-form', card).addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!picked.size) return toast('Pick at least one story.');
+      const ids = [...picked];
+      const cover = stories.find(x => x.id === ids[0])?.image_url;
+      try {
+        await api.createHighlight({ title: $('#hl-title', card).value.trim(), storyIds: ids, coverUrl: cover });
+        closeModal(); haptic('success'); toast('Highlight created!'); onCreated?.();
+      } catch (err) { toast(err.message); }
+    });
+  } catch (err) {
+    $('#hl-body', card).innerHTML = errorBox(err.message);
+  }
+}
+
+function openNoteModal(existingNote, onSaved) {
+  const card = openModalCard(`
+    <h3>${existingNote ? 'Your Note' : 'Share a Note'}</h3>
+    <p class="modal-sub">Short 60-character status visible to friends for 24 hours.</p>
+    <form class="form" id="note-form">
+      <label><span class="field-head">Note<span class="char-cnt" id="nt-cnt">${(existingNote?.body || '').length} / 60</span></span>
+        <input id="nt-body" type="text" maxlength="60" value="${esc(existingNote?.body || '')}" placeholder="Listening to vinyls, grabbing coffee…">
+      </label>
+      <div class="row" style="padding:0">
+        ${existingNote ? '<button type="button" class="btn danger" id="nt-del">Clear</button>' : '<button type="button" class="btn" id="nt-cancel">Cancel</button>'}
+        <button type="submit" class="btn primary">Share Note</button>
+      </div>
+    </form>`);
+  const inp = $('#nt-body', card);
+  inp.addEventListener('input', () => { $('#nt-cnt', card).textContent = `${inp.value.length} / 60`; });
+  $('#nt-cancel', card)?.addEventListener('click', closeModal);
+  $('#nt-del', card)?.addEventListener('click', async () => {
+    try { await api.clearNote(); closeModal(); toast('Note cleared'); onSaved?.(); }
+    catch (err) { toast(err.message); }
+  });
+  $('#note-form', card).addEventListener('submit', async e => {
+    e.preventDefault();
+    const v = inp.value.trim();
+    if (!v) return toast('Type a short note first.');
+    try { await api.setNote(v); closeModal(); haptic('success'); toast('Note shared!'); onSaved?.(); }
+    catch (err) { toast(err.message); }
+  });
+}
+
+function openCreateGroupModal() {
+  const selected = new Set();
+  const card = openModalCard(`
+    <h3>New Group Chat</h3>
+    <form class="form" id="grp-form">
+      <label>Group Name<input id="grp-name" type="text" maxlength="50" required placeholder="e.g. Tampa Photo Club"></label>
+      <div class="search" style="margin:0 -16px"><input id="grp-find" type="search" placeholder="Add people…" autocomplete="off"></div>
+      <div class="modal-list" id="grp-list">${spinner()}</div>
+      <div class="row" style="padding:0">
+        <button type="button" class="btn" id="grp-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="grp-create">Create Group</button>
+      </div>
+    </form>`);
+  $('#grp-cancel', card).addEventListener('click', closeModal);
+  const listEl = $('#grp-list', card);
+  const me = api.currentUser();
+  let users = [];
+  const draw = list => {
+    users = list.filter(u => u.id !== me.id);
+    listEl.innerHTML = users.length ? users.map(u => `
+      <button type="button" class="user-row" style="width:100%;background:none;border:0;text-align:left" data-guid="${esc(u.id)}">
+        ${avatar(u, 34)}<span style="flex:1;min-width:0"><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span>
+        <span class="btn sm ${selected.has(u.id) ? 'green' : ''}">${selected.has(u.id) ? '✓ Added' : '+ Add'}</span>
+      </button>`).join('') : '<div class="empty small"><p>No people found.</p></div>';
+  };
+  Promise.all([api.getFollowing(me.id), api.getSuggestedUsers(12)]).then(([f, s]) => {
+    const seen = new Set();
+    draw([...f, ...s].filter(u => !seen.has(u.id) && seen.add(u.id)));
+  }).catch(() => draw([]));
+
+  let tmr = 0;
+  $('#grp-find', card).addEventListener('input', e => {
+    clearTimeout(tmr);
+    const q = e.target.value.trim();
+    tmr = setTimeout(async () => { if (q) draw(await api.searchUsers(q)); }, 220);
+  });
+  listEl.addEventListener('click', e => {
+    const row = e.target.closest('[data-guid]');
+    if (!row) return;
+    const uid = row.dataset.guid;
+    if (selected.has(uid)) selected.delete(uid); else selected.add(uid);
+    draw(users);
+  });
+  $('#grp-form', card).addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = $('#grp-name', card).value.trim();
+    if (!name) return;
+    if (!selected.size) return toast('Pick at least one person for the group.');
+    try {
+      const g = await api.createGroupChat({ name, memberIds: [...selected] });
+      closeModal(); haptic('success'); toast(`Created "${g.name}"`);
+      go(`/group/${g.id}`);
+    } catch (err) { toast(err.message); }
+  });
+}
+
+// ---------------------------------------------------------------
 // Router & Top Bar Chrome
 // ---------------------------------------------------------------
 let current = 0;
@@ -656,6 +1321,9 @@ const routes = [
   [/^\/requests$/, viewFollowRequests],
   [/^\/direct$/, viewDirectInbox],
   [/^\/direct\/([^/]+)$/, viewDirectThread],
+  [/^\/group\/([^/]+)$/, viewGroupThread],
+  [/^\/close-friends$/, viewCloseFriends],
+  [/^\/archive$/, viewArchive],
   [/^\/new$/, viewNew],
   [/^\/edit$/, viewEdit],
   [/^\/tag\/([^/]+)$/, viewHashtag],
@@ -671,7 +1339,8 @@ const routes = [
 async function route() {
   if (lastPath) scrollMemory.set(lastPath, window.scrollY);
   setCleanup(null);
-  document.body.classList.remove('dm-screen');
+  stopAllMusic();
+  document.body.classList.remove('dm-screen', 'kb-open');
   document.documentElement.style.removeProperty('--vvh');
   document.documentElement.style.removeProperty('--kb-safe-bottom');
   closeModal();
@@ -715,6 +1384,9 @@ const TITLES = [
   [/^\/requests$/, 'Follow Requests'],
   [/^\/direct$/, 'Direct'],
   [/^\/direct\//, 'Message'],
+  [/^\/group\//, 'Group Chat'],
+  [/^\/close-friends$/, 'Close Friends'],
+  [/^\/archive$/, 'Archived Posts'],
   [/^\/edit$/, 'Edit Profile'],
   [/^\/p\/[^/]+\/likes$/, 'Likes'],
   [/^\/p\//, 'Post'],
@@ -801,15 +1473,27 @@ function likeLine(n) {
 function postCard(p, { full = false } = {}) {
   postCache.set(p.id, p);
   const isVideo = p.media_type === 'video' && p.video_url;
+  const isCarousel = !isVideo && Array.isArray(p.media_items) && p.media_items.length > 1;
   const tags = p.tags || [];
   const locHtml = p.location
     ? `<a class="post-loc" href="#/loc/${encodeURIComponent(p.location)}">${ICON.pin}${esc(p.location)}</a>` : '';
+  const musicMetaHtml = p.music
+    ? `<span class="post-music">♪ ${esc(p.music.track)}${p.music.artist ? ' — ' + esc(p.music.artist) : ''}</span>` : '';
+
   const mediaHtml = isVideo
     ? `<video src="${esc(p.video_url)}" poster="${esc(p.image_url)}" playsinline loop muted preload="metadata" style="filter:${esc(filterToCss(p.filter))}"></video>
        <div class="vid-badge">${ICON.videoCam}<span>${p.duration_sec ? Math.round(p.duration_sec) + 's' : '15s'}</span></div>
        <div class="vid-play-overlay"><span>${ICON.play}</span></div>
        <button class="vid-mute" data-action="mute" aria-label="Toggle sound">${ICON.volOff}</button>`
-    : `<img src="${esc(p.image_url)}" alt="${esc(p.caption || 'Photo')}" loading="lazy">`;
+    : isCarousel
+      ? `<div class="carousel-track" data-carousel="1">${p.media_items.map((it, idx) =>
+          `<div class="carousel-slide"><img src="${esc(it.url)}" alt="${esc(p.caption || 'Photo')} (${idx + 1})" loading="lazy"></div>`
+        ).join('')}</div>
+         <div class="carousel-count">1 / ${p.media_items.length}</div>`
+      : `<img src="${esc(p.image_url)}" alt="${esc(p.caption || 'Photo')}" loading="lazy">`;
+
+  const musicBtnHtml = p.music && p.music.previewUrl && !isVideo
+    ? `<button type="button" class="music-btn" data-action="post-music" data-url="${esc(p.music.previewUrl)}">♪ Play</button>` : '';
 
   const tagsHtml = tags.length ? `
     <button class="tag-toggle" data-action="toggle-tags" aria-label="Show tagged people">${ICON.personTag}</button>
@@ -817,11 +1501,14 @@ function postCard(p, { full = false } = {}) {
       `<a class="tag-pin" href="#/u/${esc(t.user.username)}" style="left:${(t.x * 100).toFixed(1)}%;top:${(t.y * 100).toFixed(1)}%">@${esc(t.user.username)}</a>`
     ).join('')}</div>` : '';
 
-  const inlineComments = !full && (p.recent_comments?.length > 0)
+  const dotsHtml = isCarousel
+    ? `<div class="carousel-dots">${p.media_items.map((_, i) => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('')}</div>` : '';
+
+  const inlineComments = !full && !p.comments_disabled && (p.recent_comments?.length > 0)
     ? `<div class="inline-comments">${p.recent_comments.map(c =>
         `<p>${userLink(c.user)} ${richText(c.body)}</p>`).join('')}</div>`
     : '';
-  const showViewAll = !full && p.comment_count > (p.recent_comments?.length || 0);
+  const showViewAll = !full && !p.comments_disabled && p.comment_count > (p.recent_comments?.length || 0);
 
   return `
   <article class="post" data-id="${esc(p.id)}">
@@ -830,19 +1517,21 @@ function postCard(p, { full = false } = {}) {
         <a href="#/u/${esc(p.user.username)}">${avatar(p.user, 32)}</a>
         <div class="post-user-meta">
           <a href="#/u/${esc(p.user.username)}"><b>${esc(p.user.username)}</b></a>
-          ${locHtml}
+          ${locHtml}${musicMetaHtml}
         </div>
       </div>
-      <span class="ago">${ICON.clock}${timeAgo(p.created_at)}</span>
+      <span class="ago">${p.is_pinned ? '📌 ' : ''}${ICON.clock}${timeAgo(p.created_at)}</span>
     </header>
     <div class="post-img" data-action="tap">
       ${mediaHtml}
       ${tagsHtml}
+      ${musicBtnHtml}
       <div class="burst">${ICON.heartPlain}</div>
     </div>
+    ${dotsHtml}
     <div class="post-actions">
       <button class="act like ${p.liked_by_me ? 'on' : ''}" data-action="like" aria-label="Like">${ICON.heart}</button>
-      <a class="act" href="#/p/${esc(p.id)}" data-action="comment" aria-label="Comment">${ICON.comment}</a>
+      ${!p.comments_disabled ? `<a class="act" href="#/p/${esc(p.id)}" data-action="comment" aria-label="Comment">${ICON.comment}</a>` : ''}
       <button class="act" data-action="share-dm" aria-label="Send via Direct">${ICON.send}</button>
       <button class="act save ${p.bookmarked_by_me ? 'on' : ''}" data-action="save" aria-label="Save">${ICON.bookmark}</button>
       <button class="act right" data-action="post-menu" aria-label="More options">${ICON.dots}</button>
@@ -850,11 +1539,26 @@ function postCard(p, { full = false } = {}) {
     <div class="post-meta">
       <button class="likes" data-action="show-likes">${likeLine(p.like_count)}</button>
       ${p.caption ? `<p class="caption">${userLink(p.user)} ${richText(p.caption)}</p>` : ''}
+      ${p.comments_disabled ? '<p class="muted" style="font-size:12px;margin:4px 0 0">Comments are turned off</p>' : ''}
       ${showViewAll ? `<a class="view-comments" href="#/p/${esc(p.id)}">${ICON.bubble} view all ${plural(p.comment_count, 'comment')}</a>` : ''}
       ${inlineComments}
     </div>
   </article>`;
 }
+
+// Keep carousel indicators synced on swipe (captured via scroll event)
+$view.addEventListener('scroll', e => {
+  const track = e.target;
+  if (!track?.dataset?.carousel) return;
+  const w = track.clientWidth || 1;
+  const idx = Math.round(track.scrollLeft / w);
+  const article = track.closest('.post');
+  if (!article) return;
+  const countEl = $('.carousel-count', article);
+  const slides = track.children.length;
+  if (countEl) countEl.textContent = `${Math.min(slides, idx + 1)} / ${slides}`;
+  article.querySelectorAll('.carousel-dots i').forEach((d, i) => d.classList.toggle('on', i === idx));
+}, true);
 
 async function toggleLike(article, forceOn = false) {
   const id = article.dataset.id;
@@ -935,6 +1639,10 @@ $view.addEventListener('click', async e => {
   if (action === 'save') toggleBookmark(article);
   if (action === 'toggle-tags') btn.closest('.post-img').classList.toggle('show-tags');
 
+  if (action === 'post-music') {
+    toggleMusicPreview(btn.dataset.url, btn, '❚❚ Playing', '♪ Play');
+  }
+
   if (action === 'mute') {
     const vid = $('video', article);
     if (!vid) return;
@@ -967,6 +1675,43 @@ $view.addEventListener('click', async e => {
     const items = [];
     if (mine) {
       items.push({ label: 'Edit Caption & Location', onClick: () => openEditPostModal(p, article) });
+      items.push({
+        label: p.is_pinned ? 'Unpin from Profile' : 'Pin to Profile (max 3)',
+        onClick: async () => {
+          try {
+            await api.togglePinPost(p.id, !p.is_pinned);
+            p.is_pinned = !p.is_pinned;
+            article.outerHTML = postCard(p, { full: location.hash === `#/p/${p.id}` });
+            haptic('light');
+            toast(p.is_pinned ? 'Pinned to top of your profile!' : 'Unpinned');
+          } catch (err) { toast(err.message); }
+        },
+      });
+      items.push({
+        label: p.comments_disabled ? 'Turn On Commenting' : 'Turn Off Commenting',
+        onClick: async () => {
+          try {
+            await api.toggleCommentsDisabled(p.id, !p.comments_disabled);
+            p.comments_disabled = !p.comments_disabled;
+            toast(p.comments_disabled ? 'Comments turned off' : 'Comments turned on');
+            if (location.hash === `#/p/${p.id}`) route();
+            else article.outerHTML = postCard(p, { full: false });
+          } catch (err) { toast(err.message); }
+        },
+      });
+      items.push({
+        label: p.is_archived ? 'Unarchive (Show on Profile)' : 'Archive Post',
+        onClick: async () => {
+          try {
+            await api.toggleArchivePost(p.id, !p.is_archived);
+            p.is_archived = !p.is_archived;
+            haptic('light');
+            toast(p.is_archived ? 'Moved to Archive (Settings → Archived Posts)' : 'Restored to your profile!');
+            if (location.hash === `#/p/${p.id}`) route();
+            else article.remove();
+          } catch (err) { toast(err.message); }
+        },
+      });
       if (p.media_type !== 'video') {
         items.push({ label: 'Manage People Tags', onClick: () => openTagEditorModal(p, article) });
       }
@@ -987,7 +1732,10 @@ $view.addEventListener('click', async e => {
     if (p.media_type !== 'video') {
       items.push({ label: 'View Full Size', onClick: () => openLightbox(p.image_url) });
     }
-    items.push({ label: p.bookmarked_by_me ? 'Remove from Saved' : 'Save Post', onClick: () => toggleBookmark(article) });
+    items.push({ label: 'Save to Collection…', onClick: () => openSaveCollectionModal(p, article) });
+    if (p.bookmarked_by_me) {
+      items.push({ label: 'Remove from Saved', onClick: () => toggleBookmark(article) });
+    }
     items.push({ label: 'Share / Copy Link', onClick: () => shareLink(`${p.user.username} on ${APP_NAME}`, link) });
     if (mine) {
       items.push({
@@ -1004,6 +1752,13 @@ $view.addEventListener('click', async e => {
         },
       });
     } else {
+      items.push({
+        label: `Mute @${p.user.username}`,
+        onClick: async () => {
+          try { await api.muteUser(p.user.id); toast(`Muted @${p.user.username} from your feed & stories`); route(); }
+          catch (err) { toast(err.message); }
+        },
+      });
       items.push({ label: 'Report Post', danger: true, onClick: () => openReportModal('post', p.id, 'this post') });
       items.push({
         label: `Block @${p.user.username}`, danger: true,
@@ -1057,7 +1812,11 @@ $view.addEventListener('click', async e => {
 const grid = posts => `<div class="grid">${posts.map(p =>
   `<a href="#/p/${esc(p.id)}">
     <img src="${esc(p.image_url)}" alt="" loading="lazy">
-    ${p.media_type === 'video' ? `<span class="grid-vid">${ICON.play}</span>` : ''}
+    ${p.is_pinned ? '<span class="grid-pin" title="Pinned">📌</span>' : ''}
+    ${p.media_type === 'video'
+      ? `<span class="grid-vid">${ICON.play}</span>`
+      : (Array.isArray(p.media_items) && p.media_items.length > 1
+        ? `<span class="grid-badge">❐ ${p.media_items.length}</span>` : '')}
   </a>`).join('')}</div>`;
 
 const userRow = (u, { showFollow = false, removeBtn = false } = {}) => {
@@ -1123,13 +1882,45 @@ function wireInlineFollows(root) {
 async function viewFeed(t) {
   paint(t, feedSkeleton());
   const PAGE = 12;
-  let posts = await api.getFeed({ limit: PAGE });
+  const me = api.currentUser();
+  let [posts, storyGroups] = await Promise.all([
+    api.getFeed({ limit: PAGE }),
+    api.getStoriesFeed().catch(() => []),
+  ]);
   let hasMore = posts.length === PAGE;
+
+  const renderStoriesTray = () => {
+    const myGroupIdx = storyGroups.findIndex(g => g.user.id === me.id);
+    const myGroup = myGroupIdx >= 0 ? storyGroups[myGroupIdx] : null;
+    const others = storyGroups.filter(g => g.user.id !== me.id);
+    const myRingCls = myGroup ? (myGroup.hasCloseFriends ? 'cf' : 'unseen') : '';
+
+    return `<div class="stories-tray" id="stories-tray">
+      <button type="button" class="story-item" data-story-mine="1">
+        <div class="story-ring ${myRingCls}">
+          <img src="${esc(me.avatar_url || DEFAULT_AVATAR)}" alt="">
+          <span class="story-plus" data-add-story="1">+</span>
+        </div>
+        <span>Your Story</span>
+      </button>
+      ${others.map(g => {
+        const gIdx = storyGroups.indexOf(g);
+        const cls = g.hasCloseFriends ? 'cf' : g.hasUnseen ? 'unseen' : '';
+        return `<button type="button" class="story-item" data-story-idx="${gIdx}">
+          <div class="story-ring ${cls}">
+            <img src="${esc(g.user.avatar_url || DEFAULT_AVATAR)}" alt="">
+          </div>
+          <span>${esc(g.user.username)}</span>
+        </button>`;
+      }).join('')}
+    </div>`;
+  };
 
   const renderFeed = () => {
     if (!paint(t, `
       <button class="new-posts-pill" id="new-posts-pill" hidden>↑ New posts</button>
       <div class="ptr-bar" id="ptr-bar"><div class="mini-spin"></div><span>Refreshing feed…</span></div>
+      ${renderStoriesTray()}
       <div id="feed-list">
         ${posts.length ? posts.map(p => postCard(p)).join('') : `
           <div class="empty">
@@ -1141,6 +1932,29 @@ async function viewFeed(t) {
       </div>
       ${hasMore ? '<div class="load-more-wrap"><button class="btn" id="load-more">Load older posts</button></div>' : ''}
     `)) return;
+
+    const refreshStories = async () => {
+      storyGroups = await api.getStoriesFeed().catch(() => storyGroups);
+      if (t === current) renderFeed();
+    };
+
+    $('#stories-tray')?.addEventListener('click', e => {
+      if (e.target.closest('[data-add-story]')) {
+        e.stopPropagation();
+        openCreateStoryModal(refreshStories);
+        return;
+      }
+      if (e.target.closest('[data-story-mine]')) {
+        const idx = storyGroups.findIndex(g => g.user.id === me.id);
+        if (idx >= 0) openStoryViewer(storyGroups, idx, { onChange: refreshStories });
+        else openCreateStoryModal(refreshStories);
+        return;
+      }
+      const btn = e.target.closest('[data-story-idx]');
+      if (btn) {
+        openStoryViewer(storyGroups, +btn.dataset.storyIdx, { onChange: refreshStories });
+      }
+    });
 
     $('#new-posts-pill')?.addEventListener('click', () => {
       haptic('light');
@@ -1158,7 +1972,10 @@ async function viewFeed(t) {
       if (dy > 75 && window.scrollY <= 2) {
         $('#ptr-bar')?.classList.add('active');
         try {
-          posts = await api.getFeed({ limit: PAGE });
+          [posts, storyGroups] = await Promise.all([
+            api.getFeed({ limit: PAGE }),
+            api.getStoriesFeed().catch(() => storyGroups),
+          ]);
           hasMore = posts.length === PAGE;
           checkActivity(); checkDirectBadge();
           renderFeed();
@@ -1215,16 +2032,19 @@ async function viewPost(t, id) {
     ${postCard(p, { full: true })}
     <section class="comments">
       <ul id="comment-list">${comments.map(c => commentItem(c, me, p)).join('')}</ul>
-      <div class="comment-dock">
-        <div id="comment-ac" style="padding:0 12px"></div>
-        <form id="comment-form" class="comment-form">
-          ${avatar(me, 28)}
-          <input id="comment-input" maxlength="500" placeholder="Add a comment…" autocomplete="off" enterkeyhint="send" autocapitalize="sentences" autocorrect="on">
-          <button class="link-btn" type="submit">Post</button>
-        </form>
-      </div>
+      ${p.comments_disabled
+        ? '<div class="empty small"><p>Comments are turned off for this post.</p></div>'
+        : `<div class="comment-dock">
+            <div id="comment-ac" style="padding:0 12px"></div>
+            <form id="comment-form" class="comment-form">
+              ${avatar(me, 28)}
+              <input id="comment-input" maxlength="500" placeholder="Add a comment…" autocomplete="off" enterkeyhint="send" autocapitalize="sentences" autocorrect="on">
+              <button class="link-btn" type="submit">Post</button>
+            </form>
+          </div>`}
     </section>`)) return;
 
+  if (p.comments_disabled) return;
   attachAutocomplete($('#comment-input'), $('#comment-ac'));
 
   $('#comment-form').addEventListener('submit', async e => {
@@ -1322,6 +2142,15 @@ async function viewProfile(t, username) {
           label: 'Share Profile',
           onClick: () => shareLink(`@${prof.username} on ${APP_NAME}`, `${location.origin}${location.pathname}#/u/${prof.username}`),
         },
+        {
+          label: prof.is_muted ? `Unmute @${prof.username}` : `Mute @${prof.username}`,
+          onClick: async () => {
+            try {
+              if (prof.is_muted) { await api.unmuteUser(prof.id); prof.is_muted = false; toast(`Unmuted @${prof.username}`); }
+              else { await api.muteUser(prof.id); prof.is_muted = true; toast(`Muted @${prof.username} from feed & stories`); }
+            } catch (err) { toast(err.message); }
+          },
+        },
         { label: 'Report Account', danger: true, onClick: () => openReportModal('user', prof.id, `@${prof.username}`) },
         {
           label: prof.is_blocked ? `Unblock @${prof.username}` : `Block @${prof.username}`,
@@ -1352,6 +2181,19 @@ async function viewProfile(t, username) {
            <a class="btn" href="#/direct/${esc(prof.id)}">Message</a>
          </div>`;
 
+  const highlights = prof.can_view_posts ? await api.getHighlights(prof.id).catch(() => []) : [];
+  if (t !== current) return;
+
+  const highlightsHtml = (prof.can_view_posts && (mine || highlights.length > 0)) ? `
+    <div class="highlights-tray" id="hl-tray">
+      ${mine ? `<button type="button" class="hl-item" id="hl-add"><div class="hl-circle">+</div><span>New</span></button>` : ''}
+      ${highlights.map((h, i) => `
+        <button type="button" class="hl-item" data-hl-idx="${i}">
+          <div class="hl-circle"><img src="${esc(h.cover_url || h.stories?.[0]?.image_url || DEFAULT_AVATAR)}" alt=""></div>
+          <span>${esc(h.title)}</span>
+        </button>`).join('')}
+    </div>` : '';
+
   if (!paint(t, `
     <section class="profile-head">
       <span id="prof-avatar-tap">${avatar(prof, 84)}</span>
@@ -1375,6 +2217,7 @@ async function viewProfile(t, username) {
       ${prof.bio ? `<p>${richText(prof.bio)}</p>` : ''}
       ${web ? `<a class="profile-website" href="${esc(web.href)}" target="_blank" rel="noopener noreferrer">${esc(web.label)}</a>` : ''}
     </section>
+    ${highlightsHtml}
     ${prof.can_view_posts ? `
       <div class="view-tabs" id="prof-tabs">
         <button type="button" data-tab="grid" class="on">${ICON.grid}<span>Grid</span></button>
@@ -1394,6 +2237,23 @@ async function viewProfile(t, username) {
 
   $('#prof-avatar-tap')?.addEventListener('click', () => {
     if (prof.avatar_url) openLightbox(prof.avatar_url);
+  });
+
+  $('#hl-tray')?.addEventListener('click', e => {
+    if (e.target.closest('#hl-add')) {
+      openCreateHighlightModal(() => route());
+      return;
+    }
+    const b = e.target.closest('[data-hl-idx]');
+    if (!b) return;
+    const h = highlights[+b.dataset.hlIdx];
+    if (h?.stories?.length) {
+      openStoryViewer([{ user: prof, stories: h.stories }], 0, {
+        isHighlight: true, highlightId: h.id, onChange: () => route(),
+      });
+    } else {
+      toast('No stories in this highlight yet.');
+    }
   });
 
   $('#unblock-btn')?.addEventListener('click', async () => {
@@ -1459,9 +2319,22 @@ async function viewProfile(t, username) {
         if (activeTab !== tab || t !== current) return;
         content.innerHTML = posts.length ? grid(posts) : '<div class="empty small"><p>No tagged photos yet.</p></div>';
       } else if (tab === 'saved') {
-        const posts = await api.getSavedPosts();
-        if (activeTab !== tab || t !== current) return;
-        content.innerHTML = posts.length ? grid(posts) : '<div class="empty small"><p>Tap the bookmark icon on any post to save it here.</p></div>';
+        let activeCol = 'All Saved';
+        const drawSaved = async col => {
+          activeCol = col;
+          const { posts, collections } = await api.getSavedPosts(col);
+          if (activeTab !== 'saved' || t !== current) return;
+          const colBar = collections.length > 1 ? `
+            <div class="col-bar" id="saved-cols">
+              ${collections.map(c => `<button type="button" class="col-pill ${c.name === activeCol ? 'on' : ''}" data-col="${esc(c.name)}">${esc(c.name)} (${c.count})</button>`).join('')}
+            </div>` : '';
+          content.innerHTML = `${colBar}${posts.length ? grid(posts) : '<div class="empty small"><p>Tap the bookmark icon (or ••• → Save to Collection) on any post to save it here.</p></div>'}`;
+          $('#saved-cols', content)?.addEventListener('click', ev => {
+            const b = ev.target.closest('[data-col]');
+            if (b && b.dataset.col !== activeCol) drawSaved(b.dataset.col);
+          });
+        };
+        await drawSaved('All Saved');
       }
     } catch (e) { content.innerHTML = errorBox(e.message); }
   };
@@ -1592,16 +2465,62 @@ async function viewFollowRequests(t) {
 // Direct Messages (Retrogram Direct — Live Realtime + Native iOS Keyboard)
 // ---------------------------------------------------------------
 async function viewDirectInbox(t) {
-  setTopAction('+ New', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`)));
+  setTopAction('+ New', () => {
+    openSheet('Retrogram Direct', [
+      { label: 'New Direct Message', onClick: () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`)) },
+      { label: 'New Group Chat', onClick: openCreateGroupModal },
+    ]);
+  });
   paint(t, spinner());
+  const me = api.currentUser();
 
   const drawInbox = async () => {
-    const inbox = await api.getDirectInbox();
+    const [inbox, groups, notes] = await Promise.all([
+      api.getDirectInbox(),
+      api.getGroupInbox().catch(() => []),
+      api.getNotes().catch(() => []),
+    ]);
     if (t !== current) return;
     checkDirectBadge();
+
+    const myNote = notes.find(n => n.user_id === me.id) || null;
+    const friendNotes = notes.filter(n => n.user_id !== me.id);
+    const notesHtml = `<div class="notes-tray" id="notes-tray">
+      <button type="button" class="note-item" id="my-note-btn">
+        <div class="note-bubble"><span class="note-txt">${esc(myNote ? myNote.body : 'Note…')}</span></div>
+        ${avatar(me, 54)}
+        <span>Your Note</span>
+      </button>
+      ${friendNotes.map(n => `
+        <button type="button" class="note-item" data-note-uid="${esc(n.user.id)}">
+          <div class="note-bubble"><span class="note-txt">${esc(n.body)}</span></div>
+          ${avatar(n.user, 54)}
+          <span>${esc(n.user.username)}</span>
+        </button>`).join('')}
+    </div>`;
+
+    const combined = [
+      ...groups.map(g => ({ kind: 'group', ts: g.last?.created_at || g.created_at, data: g })),
+      ...inbox.map(c => ({ kind: 'dm', ts: c.last.created_at, data: c })),
+    ].sort((a, b) => b.ts.localeCompare(a.ts));
+
     paint(t, `
-      <h2 class="page-title">Direct Messages</h2>
-      <div class="list">${inbox.length ? inbox.map(c => {
+      ${notesHtml}
+      <h2 class="page-title">Messages & Groups</h2>
+      <div class="list">${combined.length ? combined.map(item => {
+        if (item.kind === 'group') {
+          const g = item.data;
+          const initials = g.name.split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() || '').join('') || 'G';
+          const preview = g.last ? (g.last.body || (g.last.image_url ? '📷 Photo' : '📎 Shared a post')) : `${g.members.length} members`;
+          return `<a class="dm-row" href="#/group/${esc(g.id)}">
+            <span class="group-av">${esc(initials)}</span>
+            <div class="dm-row-body">
+              <div class="dm-row-top"><b>${esc(g.name)}</b><span class="ago">${timeAgo(item.ts)}</span></div>
+              <div class="dm-preview">${esc(preview)}</div>
+            </div>
+          </a>`;
+        }
+        const c = item.data;
         const preview = c.last.body || (c.last.image_url ? '📷 Sent a photo' : '📎 Shared a post');
         return `<a class="dm-row ${c.unread ? 'unread' : ''}" href="#/direct/${esc(c.user.id)}">
           ${avatar(c.user, 44)}
@@ -1614,10 +2533,20 @@ async function viewDirectInbox(t) {
       }).join('') : `
         <div class="empty">
           <h3>Retrogram Direct</h3>
-          <p>Send private photos, posts, and messages directly to friends.</p>
-          <p><button class="btn primary" id="start-dm">Send a message</button></p>
+          <p>Send private photos, posts, notes, and group chats directly with friends.</p>
+          <p>
+            <button class="btn primary" id="start-dm">Send a message</button>
+            <button class="btn" id="start-grp">New group</button>
+          </p>
         </div>`}</div>`);
+
+    $('#my-note-btn')?.addEventListener('click', () => openNoteModal(myNote, drawInbox));
+    $('#notes-tray')?.addEventListener('click', e => {
+      const b = e.target.closest('[data-note-uid]');
+      if (b) go(`/direct/${b.dataset.noteUid}`);
+    });
     $('#start-dm')?.addEventListener('click', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`)));
+    $('#start-grp')?.addEventListener('click', openCreateGroupModal);
   };
 
   await drawInbox();
@@ -1644,17 +2573,22 @@ async function viewDirectThread(t, otherUserId) {
   checkDirectBadge();
   const me = api.currentUser();
 
+  let replyTo = null;
   const renderMsg = m => {
     const mine = m.sender_id === me.id;
+    const quoted = m.reply_to_id ? messages.find(x => x.id === m.reply_to_id) : null;
+    const quoteHtml = quoted
+      ? `<div class="dm-quote">${esc(quoted.body || (quoted.image_url ? '📷 Photo' : '📎 Shared post'))}</div>` : '';
     const shared = m.shared_post ? `
       <a class="dm-shared" href="#/p/${esc(m.shared_post.id)}">
         <img src="${esc(m.shared_post.image_url)}" alt="">
         <span><b>@${esc(m.shared_post.user?.username || '')}</b> ${esc(m.shared_post.caption || 'View post')}</span>
       </a>` : '';
     const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" src="${esc(m.image_url)}" alt="Photo">` : '';
-    const heart = m.liked_by_recipient ? '<span class="dm-heart">♥</span>' : '';
-    return `<div class="dm-bubble ${mine ? 'me' : 'them'} ${m.liked_by_recipient ? 'has-heart' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
-      ${shared}${photo}
+    const rx = m.reaction || (m.liked_by_recipient ? '♥' : '');
+    const heart = rx ? `<span class="dm-heart">${esc(rx)}</span>` : '';
+    return `<div class="dm-bubble ${mine ? 'me' : 'them'} ${rx ? 'has-heart' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
+      ${quoteHtml}${shared}${photo}
       ${m.body ? `<div class="dm-txt">${esc(m.body)}</div>` : ''}
       <div class="dm-time">${timeAgo(m.created_at)}</div>
       ${heart}
@@ -1675,6 +2609,10 @@ async function viewDirectThread(t, otherUserId) {
   if (!paint(t, `
     <div class="dm-thread" id="dm-thread">
       <div class="dm-msgs" id="dm-msgs">${renderAllMsgs(messages)}</div>
+      <div class="dm-reply-bar" id="dm-reply-bar" hidden>
+        <span id="dm-reply-txt"></span>
+        <button type="button" class="link-btn" id="dm-reply-x" style="font-size:15px">×</button>
+      </div>
       <form class="dm-compose" id="dm-form">
         <label class="dm-cam" aria-label="Send photo">${ICON.camera}<input type="file" id="dm-photo" accept="image/*" hidden></label>
         <input type="text" id="dm-input" maxlength="1000" placeholder="Message…" autocomplete="off"
@@ -1686,6 +2624,17 @@ async function viewDirectThread(t, otherUserId) {
   const msgsEl = $('#dm-msgs');
   const inp = $('#dm-input');
   const sendBtn = $('#dm-send');
+  const setReply = msg => {
+    replyTo = msg || null;
+    const bar = $('#dm-reply-bar');
+    if (!bar) return;
+    bar.hidden = !replyTo;
+    if (replyTo) {
+      $('#dm-reply-txt').textContent = `Replying to: ${replyTo.body || (replyTo.image_url ? '📷 Photo' : 'Shared post')}`;
+      inp.focus();
+    }
+  };
+  $('#dm-reply-x')?.addEventListener('click', () => setReply(null));
   const scrollEnd = (smooth = false) => {
     if (!msgsEl) return;
     msgsEl.scrollTo({ top: msgsEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
@@ -1723,8 +2672,8 @@ async function viewDirectThread(t, otherUserId) {
       const newLastId = fresh.messages[fresh.messages.length - 1]?.id;
       const oldSeen = !!messages[messages.length - 1]?.read_at;
       const newSeen = !!fresh.messages[fresh.messages.length - 1]?.read_at;
-      const oldHearts = messages.map(x => x.liked_by_recipient ? 1 : 0).join('');
-      const newHearts = fresh.messages.map(x => x.liked_by_recipient ? 1 : 0).join('');
+      const oldHearts = messages.map(x => x.reaction || (x.liked_by_recipient ? '♥' : '')).join(',');
+      const newHearts = fresh.messages.map(x => x.reaction || (x.liked_by_recipient ? '♥' : '')).join(',');
       if (fresh.messages.length !== messages.length || oldLastId !== newLastId || oldSeen !== newSeen || oldHearts !== newHearts) {
         const nearBottom = (msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight) < 120;
         messages = fresh.messages;
@@ -1774,29 +2723,22 @@ async function viewDirectThread(t, otherUserId) {
     if (!isMine && dmTap.id === mid && now - dmTap.t < 320) {
       clearTimeout(dmTap.timer);
       dmTap = { id: null, t: 0, timer: 0 };
-      const next = !msg.liked_by_recipient;
-      msg.liked_by_recipient = next;
+      const cur = msg.reaction || (msg.liked_by_recipient ? '♥' : null);
+      const next = cur === '♥' ? null : '♥';
+      msg.reaction = next;
+      msg.liked_by_recipient = next === '♥';
       haptic('medium');
       msgsEl.innerHTML = renderAllMsgs(messages);
-      api.toggleDirectHeart(mid, next).catch(err => toast(err.message));
+      api.reactDirectMessage(mid, next).catch(err => toast(err.message));
       return;
     }
     clearTimeout(dmTap.timer);
     dmTap = {
       id: mid, t: now,
       timer: setTimeout(() => {
-        const actions = [];
-        if (!isMine) {
-          actions.push({
-            label: msg.liked_by_recipient ? 'Remove Heart' : 'Heart Message ♥',
-            onClick: async () => {
-              msg.liked_by_recipient = !msg.liked_by_recipient;
-              haptic('light');
-              msgsEl.innerHTML = renderAllMsgs(messages);
-              try { await api.toggleDirectHeart(mid, msg.liked_by_recipient); } catch (err) { toast(err.message); }
-            },
-          });
-        }
+        const actions = [
+          { label: 'Reply', onClick: () => setReply(msg) },
+        ];
         if (msg.body) {
           actions.push({
             label: 'Copy Text',
@@ -1819,7 +2761,20 @@ async function viewDirectThread(t, otherUserId) {
             },
           });
         }
-        if (actions.length) openSheet('Message', actions);
+        const curRx = msg.reaction || (msg.liked_by_recipient ? '♥' : null);
+        openSheet('Message', actions, {
+          reactions: !isMine ? {
+            list: ['❤️', '😂', '😮', '😢', '🔥', '👍'],
+            current: curRx === '♥' ? '❤️' : curRx,
+            onPick: async em => {
+              msg.reaction = em;
+              msg.liked_by_recipient = em === '❤️' || em === '♥';
+              haptic('light');
+              msgsEl.innerHTML = renderAllMsgs(messages);
+              try { await api.reactDirectMessage(mid, em); } catch (err) { toast(err.message); }
+            },
+          } : null,
+        });
       }, 260),
     };
   });
@@ -1857,7 +2812,8 @@ async function viewDirectThread(t, otherUserId) {
     syncSendDim();
     haptic('light');
     try {
-      const m = await api.sendDirectMessage({ recipientId: otherUserId, body });
+      const m = await api.sendDirectMessage({ recipientId: otherUserId, body, replyToId: replyTo?.id || null });
+      setReply(null);
       messages.push(m);
       msgsEl.innerHTML = renderAllMsgs(messages);
       scrollEnd(true);
@@ -1875,10 +2831,195 @@ async function viewDirectThread(t, otherUserId) {
     if (!f) return;
     openDmPhotoPreview(f, peer.username, async (blob, caption) => {
       try {
-        const m = await api.sendDirectMessage({ recipientId: otherUserId, body: caption, imageBlob: blob });
+        const m = await api.sendDirectMessage({ recipientId: otherUserId, body: caption, imageBlob: blob, replyToId: replyTo?.id || null });
+        setReply(null);
         haptic('success');
         messages.push(m);
         msgsEl.innerHTML = renderAllMsgs(messages);
+        scrollEnd(true);
+      } catch (err) { toast(err.message); }
+    });
+  });
+}
+
+// ---------------------------------------------------------------
+// Group Chat Thread (Live Realtime + Quoted Replies + Emoji Reactions)
+// ---------------------------------------------------------------
+async function viewGroupThread(t, groupId) {
+  document.body.classList.add('dm-screen');
+  paint(t, spinner());
+  const data = await api.getGroupThread(groupId);
+  if (t !== current) return;
+  const { group, members } = data;
+  let messages = data.messages;
+  if (!group) {
+    document.body.classList.remove('dm-screen');
+    return paint(t, '<div class="empty"><h3>Group not found</h3></div>');
+  }
+  $('#top-title').textContent = group.name;
+  const me = api.currentUser();
+
+  setTopAction('Info', () => {
+    const card = openModalCard(`
+      <h3>${esc(group.name)}</h3>
+      <p class="modal-sub">${plural(members.length, 'member')}</p>
+      <div class="modal-list">${members.map(u => `
+        <a class="user-row" href="#/u/${esc(u.username)}" data-close-m="1">${avatar(u, 34)}<span><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span></a>`).join('')}</div>
+      <div class="row" style="padding:10px 0 0">
+        <button type="button" class="btn" id="gi-close">Close</button>
+        <button type="button" class="btn danger" id="gi-leave">Leave Group</button>
+      </div>`);
+    card.querySelectorAll('[data-close-m]').forEach(a => a.addEventListener('click', closeModal));
+    $('#gi-close', card).addEventListener('click', closeModal);
+    $('#gi-leave', card).addEventListener('click', async () => {
+      if (!(await openConfirm({ title: `Leave "${group.name}"?`, confirmLabel: 'Leave Group' }))) return;
+      await api.leaveGroup(groupId);
+      toast(`Left "${group.name}"`);
+      go('/direct');
+    });
+  });
+
+  let replyTo = null;
+  const renderMsg = m => {
+    const mine = m.sender_id === me.id;
+    const quoted = m.reply_to_id ? messages.find(x => x.id === m.reply_to_id) : null;
+    const quoteHtml = quoted ? `<div class="dm-quote">${esc(quoted.body || '📷 Photo')}</div>` : '';
+    const senderLbl = !mine && m.sender ? `<div class="dm-sender-lbl">@${esc(m.sender.username)}</div>` : '';
+    const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" src="${esc(m.image_url)}" alt="Photo">` : '';
+    const rx = m.reaction ? `<span class="dm-heart">${esc(m.reaction)}</span>` : '';
+    return `<div class="dm-bubble ${mine ? 'me' : 'them'} ${m.reaction ? 'has-heart' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
+      ${senderLbl}${quoteHtml}${photo}
+      ${m.body ? `<div class="dm-txt">${esc(m.body)}</div>` : ''}
+      <div class="dm-time">${timeAgo(m.created_at)}</div>
+      ${rx}
+    </div>`;
+  };
+  const renderAll = list => list.length
+    ? list.map(renderMsg).join('')
+    : `<div class="empty small"><p>Say hi to <b>${esc(group.name)}</b>!</p></div>`;
+
+  if (!paint(t, `
+    <div class="dm-thread" id="grp-thread">
+      <div class="dm-msgs" id="grp-msgs">${renderAll(messages)}</div>
+      <div class="dm-reply-bar" id="grp-reply-bar" hidden>
+        <span id="grp-reply-txt"></span>
+        <button type="button" class="link-btn" id="grp-reply-x" style="font-size:15px">×</button>
+      </div>
+      <form class="dm-compose" id="grp-form">
+        <label class="dm-cam" aria-label="Send photo">${ICON.camera}<input type="file" id="grp-photo" accept="image/*" hidden></label>
+        <input type="text" id="grp-input" maxlength="1000" placeholder="Message ${esc(group.name)}…" autocomplete="off" enterkeyhint="send">
+        <button class="btn sm primary dim" id="grp-send" type="submit">Send</button>
+      </form>
+    </div>`)) return;
+
+  const msgsEl = $('#grp-msgs'), inp = $('#grp-input'), sendBtn = $('#grp-send');
+  const scrollEnd = (smooth = false) => msgsEl?.scrollTo({ top: msgsEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  scrollEnd();
+
+  const setReply = msg => {
+    replyTo = msg || null;
+    const bar = $('#grp-reply-bar');
+    if (!bar) return;
+    bar.hidden = !replyTo;
+    if (replyTo) {
+      $('#grp-reply-txt').textContent = `Replying to @${replyTo.sender?.username || 'member'}: ${replyTo.body || '📷 Photo'}`;
+      inp.focus();
+    }
+  };
+  $('#grp-reply-x')?.addEventListener('click', () => setReply(null));
+  const syncSendDim = () => sendBtn.classList.toggle('dim', !inp.value.trim());
+  inp.addEventListener('input', syncSendDim);
+  sendBtn.addEventListener('pointerdown', e => { if (document.activeElement === inp) e.preventDefault(); });
+
+  const syncViewport = () => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    const kbOpen = window.innerHeight - vv.height > 110;
+    document.documentElement.style.setProperty('--kb-safe-bottom', kbOpen ? '0px' : 'var(--safe-bottom)');
+    if (kbOpen) requestAnimationFrame(() => scrollEnd(false));
+  };
+  syncViewport();
+  window.visualViewport?.addEventListener('resize', syncViewport);
+
+  msgsEl.addEventListener('click', e => {
+    const zoomImg = e.target.closest('img[data-zoom]');
+    if (zoomImg) { e.preventDefault(); openLightbox(zoomImg.dataset.zoom); return; }
+    const bub = e.target.closest('.dm-bubble');
+    if (!bub) return;
+    const mid = bub.dataset.mid;
+    const msg = messages.find(x => x.id === mid);
+    if (!msg) return;
+    const isMine = bub.dataset.mine === '1';
+    const actions = [{ label: 'Reply', onClick: () => setReply(msg) }];
+    if (msg.body) actions.push({ label: 'Copy Text', onClick: async () => { try { await navigator.clipboard.writeText(msg.body); toast('Copied!'); } catch {} } });
+    if (isMine) {
+      actions.push({
+        label: 'Unsend Message', danger: true,
+        onClick: async () => {
+          if (!(await openConfirm({ title: 'Unsend this message for everyone?', confirmLabel: 'Unsend' }))) return;
+          await api.deleteGroupMessage(mid);
+          messages = messages.filter(x => x.id !== mid);
+          msgsEl.innerHTML = renderAll(messages);
+          toast('Message unsent');
+        },
+      });
+    }
+    openSheet('Group Message', actions, {
+      reactions: {
+        list: ['❤️', '😂', '😮', '😢', '🔥', '👍'],
+        current: msg.reaction === '♥' ? '❤️' : (msg.reaction || null),
+        onPick: async em => {
+          msg.reaction = em;
+          haptic('light');
+          msgsEl.innerHTML = renderAll(messages);
+          try { await api.reactGroupMessage(mid, em); } catch (err) { toast(err.message); }
+        },
+      },
+    });
+  });
+
+  const syncGroup = async () => {
+    if (t !== current) return;
+    try {
+      const fresh = await api.getGroupThread(groupId);
+      if (t !== current) return;
+      messages = fresh.messages;
+      msgsEl.innerHTML = renderAll(messages);
+    } catch {}
+  };
+  const unsub = api.subscribeGroup(groupId, syncGroup);
+  const poll = setInterval(() => { if (!document.hidden) syncGroup(); }, 5000);
+  setCleanup(() => {
+    unsub(); clearInterval(poll);
+    window.visualViewport?.removeEventListener('resize', syncViewport);
+  });
+
+  $('#grp-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = inp.value.trim();
+    if (!body) return;
+    inp.value = ''; syncSendDim(); haptic('light');
+    try {
+      const m = await api.sendGroupMessage({ groupId, body, replyToId: replyTo?.id || null });
+      setReply(null);
+      messages.push(m);
+      msgsEl.innerHTML = renderAll(messages);
+      scrollEnd(true);
+    } catch (err) { inp.value = body; toast(err.message); }
+    inp.focus({ preventScroll: true });
+  });
+
+  $('#grp-photo').addEventListener('change', e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    openDmPhotoPreview(f, group.name, async (blob, caption) => {
+      try {
+        const m = await api.sendGroupMessage({ groupId, body: caption, imageBlob: blob, replyToId: replyTo?.id || null });
+        setReply(null); haptic('success');
+        messages.push(m);
+        msgsEl.innerHTML = renderAll(messages);
         scrollEnd(true);
       } catch (err) { toast(err.message); }
     });
@@ -1920,12 +3061,13 @@ async function viewExplore(t) {
 
   if (!paint(t, `
     <div class="search search-wrap">
-      <input id="search" type="search" placeholder="Search people, #tags, or places…" autocomplete="off">
+      <input id="search" type="search" placeholder="Search people, posts, #tags, or places…" autocomplete="off">
       <button type="button" class="search-clear" id="search-clear" hidden aria-label="Clear search">×</button>
     </div>
     <div class="sub-tabs" id="search-tabs" hidden>
       <div class="segmented">
         <button type="button" data-mode="people" aria-pressed="true">People</button>
+        <button type="button" data-mode="posts">Posts</button>
         <button type="button" data-mode="tags">Tags</button>
         <button type="button" data-mode="places">Places</button>
       </div>
@@ -1975,6 +3117,10 @@ async function viewExplore(t) {
       const users = await api.searchUsers(q);
       if (input.value.trim() !== q) return;
       results.innerHTML = users.length ? users.map(u => userRow(u)).join('') : '<div class="empty small"><p>No matching people.</p></div>';
+    } else if (searchMode === 'posts') {
+      const found = await api.searchPosts(q);
+      if (input.value.trim() !== q) return;
+      results.innerHTML = found.length ? grid(found) : '<div class="empty small"><p>No matching captions found.</p></div>';
     } else if (searchMode === 'tags') {
       const tags = await api.searchHashtags(q);
       if (input.value.trim() !== q) return;
@@ -2049,6 +3195,8 @@ const ADJUST_TOOLS = [
 
 async function viewNew(t) {
   let mediaKind = null; // 'image' | 'video'
+  let slides = []; // [{ source, filter, edits, crop, thumbUrl }]
+  let activeSlide = 0;
   let source = null, videoFile = null, videoDuration = 0;
   let filter = 'normal';
   let edits = defaultEdits();
@@ -2056,22 +3204,25 @@ async function viewNew(t) {
   let activeAdj = 'brightness';
   let tagMode = false;
   let tags = []; // [{ user, x, y }]
+  let pickedMusic = null;
   const crop = { zoom: 1, x: 0.5, y: 0.5 };
 
   paint(t, `
     <div class="new-post">
       <div class="picker" id="picker">
-        <input type="file" id="file" accept="image/*,video/*" hidden>
+        <input type="file" id="file" accept="image/*,video/*" multiple hidden>
+        <input type="file" id="add-slide-file" accept="image/*" multiple hidden>
         <input type="file" id="cam-file" accept="image/*" capture="environment" hidden>
         <div class="empty-icon">${ICON.camera}</div>
-        <b>Share a photo or 15s video</b>
-        <span class="muted">16 retro filters, pinch to crop, tilt-shift, grain & tags.</span>
+        <b>Share photos, carousels, or 15s video</b>
+        <span class="muted">Select up to 10 photos for a carousel, add music, 16 filters & tags.</span>
         <div style="display:flex;gap:10px;margin-top:8px">
           <button type="button" class="btn primary" id="pick-lib">Photo / Video Library</button>
           <button type="button" class="btn" id="pick-cam">Take Photo</button>
         </div>
         <div class="picker-pills">
-          <span class="picker-pill">Square Photos</span>
+          <span class="picker-pill">Carousels (10)</span>
+          <span class="picker-pill">Music ♪</span>
           <span class="picker-pill">15s Video</span>
           <span class="picker-pill">16 Filters</span>
         </div>
@@ -2085,6 +3236,7 @@ async function viewNew(t) {
           <div class="ba-badge" id="ba-badge" hidden>Original</div>
           <div class="tag-layer" id="edit-tag-layer"></div>
         </div>
+        <div class="slide-tray" id="slide-tray" hidden></div>
         <div class="tag-hint" id="tag-hint" hidden>Tap anywhere on the photo to tag someone (tap × to remove)</div>
 
         <!-- Photo quick studio toolbar -->
@@ -2137,6 +3289,9 @@ async function viewNew(t) {
         </div>
 
         <div class="post-fields">
+          <div id="post-music-slot">
+            <button type="button" class="btn sm" id="add-post-music">♪ Add Music</button>
+          </div>
           <input type="text" id="location" maxlength="80" placeholder="Add location (e.g. Tampa, FL)">
           <div class="loc-quick" id="loc-quick">
             <button type="button" data-loc="Tampa, FL">Tampa, FL</button>
@@ -2157,11 +3312,89 @@ async function viewNew(t) {
     </div>`);
 
   const fileInput = $('#file');
+  const addSlideInput = $('#add-slide-file');
   const camInput = $('#cam-file');
   const preview = $('#preview');
   const vidPreview = $('#vid-preview');
   const wrap = $('#crop-wrap');
   let raf = 0, showingOriginal = false;
+
+  const renderMusicSlot = () => {
+    const slot = $('#post-music-slot');
+    if (!slot) return;
+    if (!pickedMusic) {
+      slot.innerHTML = '<button type="button" class="btn sm" id="add-post-music">♪ Add Music</button>';
+      $('#add-post-music', slot).addEventListener('click', () => {
+        openMusicPickerModal(tr => { pickedMusic = tr; renderMusicSlot(); });
+      });
+    } else {
+      slot.innerHTML = `<div class="music-picked">
+        <img src="${esc(pickedMusic.artworkUrl || DEFAULT_AVATAR)}" width="32" height="32" style="border-radius:4px;object-fit:cover;flex:none" alt="">
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>♪ ${esc(pickedMusic.track)}</b> — ${esc(pickedMusic.artist)}</span>
+        <button type="button" class="link-btn" id="rm-post-music" style="color:var(--like)">Remove</button>
+      </div>`;
+      $('#rm-post-music', slot).addEventListener('click', () => { pickedMusic = null; renderMusicSlot(); });
+    }
+  };
+  renderMusicSlot();
+
+  const saveCurrentSlide = () => {
+    if (slides[activeSlide]) {
+      slides[activeSlide].filter = filter;
+      slides[activeSlide].edits = { ...edits };
+      slides[activeSlide].crop = { ...crop };
+    }
+  };
+
+  const renderSlideTray = () => {
+    const tray = $('#slide-tray');
+    if (mediaKind !== 'image' || !slides.length) { tray.hidden = true; return; }
+    tray.hidden = false;
+    tray.innerHTML = slides.map((sl, i) => `
+      <div class="slide-thumb ${i === activeSlide ? 'on' : ''}" data-sidx="${i}">
+        <img src="${sl.thumbUrl}" alt="">
+        ${slides.length > 1 ? `<button type="button" class="slide-rm" data-srm="${i}" aria-label="Remove">×</button>` : ''}
+      </div>`).join('')
+      + (slides.length < 10 ? `<button type="button" class="slide-thumb" id="add-more-slide" style="display:flex;align-items:center;justify-content:center;color:var(--accent-2);font-size:22px;background:var(--card)" title="Add another photo for carousel">+</button>` : '');
+  };
+
+  const activateSlide = idx => {
+    saveCurrentSlide();
+    activeSlide = Math.max(0, Math.min(slides.length - 1, idx));
+    const sl = slides[activeSlide];
+    if (!sl) return;
+    source = sl.source;
+    filter = sl.filter;
+    edits = { ...sl.edits };
+    Object.assign(crop, sl.crop);
+    $('#zoom').value = crop.zoom; $('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
+    $('#strength-row').hidden = filter === 'normal';
+    $('#strength').value = edits.strength ?? 100;
+    $('#strength-val').textContent = `${edits.strength ?? 100}%`;
+    $('#t-glow').classList.toggle('on', edits.glow > 0);
+    $('#t-tilt').classList.toggle('on', edits.tiltShift !== 'off');
+    $('#t-tilt-lbl').textContent = edits.tiltShift === 'off' ? 'Tilt-Shift' : edits.tiltShift === 'radial' ? 'Radial' : 'Linear';
+    $('#t-frame').classList.toggle('on', !!edits.frame);
+    renderSlideTray();
+    draw();
+    buildFilterStrip();
+    buildAdjustTray();
+  };
+
+  $('#slide-tray').addEventListener('click', e => {
+    if (e.target.closest('#add-more-slide')) { addSlideInput.click(); return; }
+    const rm = e.target.closest('[data-srm]');
+    if (rm) {
+      e.stopPropagation();
+      const idx = +rm.dataset.srm;
+      slides.splice(idx, 1);
+      if (activeSlide >= slides.length) activeSlide = slides.length - 1;
+      activateSlide(activeSlide);
+      return;
+    }
+    const th = e.target.closest('[data-sidx]');
+    if (th) activateSlide(+th.dataset.sidx);
+  });
 
   $('#pick-lib').addEventListener('click', () => fileInput.click());
   $('#pick-cam').addEventListener('click', () => camInput.click());
@@ -2230,8 +3463,10 @@ async function viewNew(t) {
       <button type="button" class="btn sm ${key === filter ? 'primary' : ''}" data-vfilter="${key}" style="flex:none">${f.label}</button>`).join('');
   };
 
-  const handlePickedFile = async file => {
-    if (!file) return;
+  const handlePickedFiles = async fileList => {
+    const files = [...(fileList || [])].filter(Boolean);
+    if (!files.length) return;
+    const first = files[0];
     filter = 'normal';
     edits = defaultEdits();
     tags = [];
@@ -2241,14 +3476,16 @@ async function viewNew(t) {
     $('#strength-row').hidden = true;
     $('#strength').value = 100; $('#strength-val').textContent = '100%';
 
-    if (file.type.startsWith('video/')) {
-      if (file.size > 15 * 1024 * 1024) return toast('Video must be under 15 MB.');
+    if (first.type.startsWith('video/')) {
+      if (first.size > 15 * 1024 * 1024) return toast('Video must be under 15 MB.');
       mediaKind = 'video';
-      videoFile = file;
-      const url = URL.createObjectURL(file);
+      slides = [];
+      videoFile = first;
+      const url = URL.createObjectURL(first);
       vidPreview.src = url;
       vidPreview.hidden = false;
       preview.hidden = true;
+      $('#slide-tray').hidden = true;
       $('#photo-controls').hidden = true;
       $('#video-controls').hidden = false;
       $('#picker').hidden = true;
@@ -2269,12 +3506,20 @@ async function viewNew(t) {
       return;
     }
 
-    try { source = await loadImage(file); }
-    catch (e) { return toast(e.message); }
+    const imgFiles = files.filter(f => !f.type.startsWith('video/')).slice(0, 10);
+    const loaded = [];
+    for (const f of imgFiles) {
+      try {
+        const im = await loadImage(f);
+        const thumbUrl = renderSquare(im, 120, 'normal', { zoom: 1, x: 0.5, y: 0.5 }).toDataURL('image/jpeg', 0.75);
+        loaded.push({ source: im, filter: 'normal', edits: defaultEdits(), crop: { zoom: 1, x: 0.5, y: 0.5 }, thumbUrl });
+      } catch (e) { toast(e.message); }
+    }
+    if (!loaded.length) return;
     mediaKind = 'image';
     videoFile = null;
-    Object.assign(crop, { zoom: 1, x: 0.5, y: 0.5 });
-    $('#zoom').value = 1; $('#zoom-val').textContent = '1.0×';
+    slides = loaded;
+    activeSlide = 0;
     preview.hidden = false;
     vidPreview.hidden = true;
     $('#photo-controls').hidden = false;
@@ -2282,16 +3527,27 @@ async function viewNew(t) {
     $('#picker').hidden = true;
     $('#editor').hidden = false;
     setTopAction('Share', () => $('#share')?.click());
-    $('#t-glow').classList.remove('on');
-    $('#t-tilt').classList.remove('on'); $('#t-tilt-lbl').textContent = 'Tilt-Shift';
-    $('#t-frame').classList.remove('on');
     renderEditTags();
-    draw();
-    buildFilterStrip();
-    buildAdjustTray();
+    activateSlide(0);
+    if (slides.length > 1) toast(`${slides.length} photos added to carousel!`);
   };
-  fileInput.addEventListener('change', () => handlePickedFile(fileInput.files[0]));
-  camInput.addEventListener('change', () => handlePickedFile(camInput.files[0]));
+  fileInput.addEventListener('change', () => { handlePickedFiles(fileInput.files); fileInput.value = ''; });
+  camInput.addEventListener('change', () => { handlePickedFiles(camInput.files); camInput.value = ''; });
+  addSlideInput.addEventListener('change', async () => {
+    const files = [...(addSlideInput.files || [])].filter(f => !f.type.startsWith('video/'));
+    addSlideInput.value = '';
+    if (!files.length) return;
+    saveCurrentSlide();
+    const room = 10 - slides.length;
+    for (const f of files.slice(0, room)) {
+      try {
+        const im = await loadImage(f);
+        const thumbUrl = renderSquare(im, 120, 'normal', { zoom: 1, x: 0.5, y: 0.5 }).toDataURL('image/jpeg', 0.75);
+        slides.push({ source: im, filter: 'normal', edits: defaultEdits(), crop: { zoom: 1, x: 0.5, y: 0.5 }, thumbUrl });
+      } catch (e) { toast(e.message); }
+    }
+    activateSlide(slides.length - 1);
+  });
 
   // Pinch-to-zoom, drag-to-pan, tap-to-tag, AND press-and-hold (380ms) Before/After peek!
   let holdTimer = 0, holdOrigin = null;
@@ -2453,22 +3709,34 @@ async function viewNew(t) {
     btn.disabled = true; btn.textContent = 'Sharing…';
     $('#upload-bar').hidden = false;
     try {
-      let blob;
+      let blob = null, mediaBlobs = null;
       if (mediaKind === 'video') {
         vidPreview.pause();
         const poster = renderVideoPoster(vidPreview, 720, filter);
         blob = await canvasToBlob(poster, 0.88);
       } else {
-        blob = await canvasToBlob(renderSquare(source, 1080, filter, crop, edits), 0.9);
+        saveCurrentSlide();
+        if (slides.length > 1) {
+          mediaBlobs = [];
+          for (const sl of slides) {
+            const b = await canvasToBlob(renderSquare(sl.source, 1080, sl.filter, sl.crop, sl.edits), 0.9);
+            mediaBlobs.push({ blob: b, filter: sl.filter });
+          }
+          blob = mediaBlobs[0].blob;
+        } else {
+          blob = await canvasToBlob(renderSquare(source, 1080, filter, crop, edits), 0.9);
+        }
       }
       const id = await api.createPost({
         blob,
+        mediaBlobs,
         videoFile: mediaKind === 'video' ? videoFile : null,
         durationSec: mediaKind === 'video' ? videoDuration : null,
         caption: $('#caption').value.trim(),
         location: $('#location').value.trim(),
         filter,
         tags: mediaKind === 'image' ? tags : [],
+        music: pickedMusic,
       });
       haptic('success');
       toast('Shared!');
@@ -2487,7 +3755,10 @@ async function viewNew(t) {
 async function viewEdit(t) {
   const me = api.currentUser();
   let avatarBlob = null, removeAvatar = false;
-  const blocked = await api.getBlockedUsers().catch(() => []);
+  const [blocked, muted] = await Promise.all([
+    api.getBlockedUsers().catch(() => []),
+    api.getMutedUsers().catch(() => []),
+  ]);
   if (!paint(t, `
     <form class="card form" id="edit-form">
       <div class="avatar-edit">
@@ -2507,6 +3778,21 @@ async function viewEdit(t) {
       </label>
       <button class="btn primary wide" type="submit">Save Changes</button>
     </form>
+    <div class="card">
+      <h2 class="page-title">Privacy & Content</h2>
+      <div class="list">
+        <a class="user-row" href="#/close-friends">
+          <span class="topic-icon" style="color:#4e9629">★</span>
+          <span style="flex:1"><b>Close Friends</b><small>Choose who sees your green-ring stories</small></span>
+          <span class="muted">›</span>
+        </a>
+        <a class="user-row" href="#/archive">
+          <span class="topic-icon">◫</span>
+          <span style="flex:1"><b>Archived Posts</b><small>Posts hidden from your profile grid</small></span>
+          <span class="muted">›</span>
+        </a>
+      </div>
+    </div>
     <div class="card form">
       <div class="label" id="appearance-label">Appearance
         <div class="segmented" role="group" aria-labelledby="appearance-label" id="appearance">
@@ -2520,6 +3806,15 @@ async function viewEdit(t) {
       <label>Change Password<input id="new-pw" type="password" minlength="6" placeholder="New password (6+ characters)" autocomplete="new-password"></label>
       <button class="btn wide" type="submit">Update Password</button>
     </form>
+    ${muted.length ? `
+      <div class="card">
+        <h2 class="page-title">Muted Accounts</h2>
+        <div class="list" id="muted-list">${muted.map(u => `
+          <div class="user-row">
+            <span class="user-row-main">${avatar(u, 36)}<span><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span></span>
+            <button class="btn sm" data-unmute="${esc(u.id)}">Unmute</button>
+          </div>`).join('')}</div>
+      </div>` : ''}
     ${blocked.length ? `
       <div class="card">
         <h2 class="page-title">Blocked Accounts</h2>
@@ -2613,6 +3908,14 @@ async function viewEdit(t) {
     markTheme();
   });
 
+  $('#muted-list')?.addEventListener('click', async e => {
+    const b = e.target.closest('[data-unmute]');
+    if (!b) return;
+    await api.unmuteUser(b.dataset.unmute);
+    b.closest('.user-row').remove();
+    toast('Unmuted');
+  });
+
   $('#blocked-list')?.addEventListener('click', async e => {
     const b = e.target.closest('[data-unblock]');
     if (!b) return;
@@ -2625,10 +3928,95 @@ async function viewEdit(t) {
   $('#logout').addEventListener('click', async () => { await api.signOut(); go('/login'); });
   $('#reset-demo')?.addEventListener('click', async () => {
     if (!(await openConfirm({ title: 'Erase all demo accounts and posts in this browser?', confirmLabel: 'Reset Demo' }))) return;
-    localStorage.removeItem('retrogram-demo-v2');
+    localStorage.removeItem('retrogram-demo-v5');
     location.hash = '';
     location.reload();
   });
+}
+
+// ---------------------------------------------------------------
+// Close Friends Manager & Archived Posts Screens
+// ---------------------------------------------------------------
+async function viewCloseFriends(t) {
+  paint(t, spinner());
+  const me = api.currentUser();
+  let [friends, following] = await Promise.all([
+    api.getCloseFriends().catch(() => []),
+    api.getFollowing(me.id).catch(() => []),
+  ]);
+  const friendIds = new Set(friends.map(u => u.id));
+
+  const render = () => {
+    const candidates = following.filter(u => !friendIds.has(u.id));
+    if (!paint(t, `
+      <div class="search"><input id="cf-find" type="search" placeholder="Search people to add to Close Friends…" autocomplete="off"></div>
+      <div id="cf-search-res" class="list" hidden></div>
+      <div id="cf-main">
+        <h2 class="page-title">★ Your Close Friends (${friends.length})</h2>
+        <div class="list" id="cf-list">${friends.length ? friends.map(u => `
+          <div class="user-row">
+            <a class="user-row-main" href="#/u/${esc(u.username)}">${avatar(u, 38)}<span><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span></a>
+            <button class="btn sm green" data-cf-rm="${esc(u.id)}">✓ Close</button>
+          </div>`).join('') : '<div class="empty small"><p>Nobody in your Close Friends list yet. Add friends below to share green-ring stories only with them.</p></div>'}</div>
+        ${candidates.length ? `
+          <h2 class="page-title">People You Follow</h2>
+          <div class="list" id="cf-sug">${candidates.map(u => `
+            <div class="user-row">
+              <a class="user-row-main" href="#/u/${esc(u.username)}">${avatar(u, 38)}<span><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span></a>
+              <button class="btn sm" data-cf-add="${esc(u.id)}">+ Add</button>
+            </div>`).join('')}</div>` : ''}
+      </div>`)) return;
+
+    const handleClick = async e => {
+      const add = e.target.closest('[data-cf-add]');
+      const rm = e.target.closest('[data-cf-rm]');
+      if (add) {
+        const uid = add.dataset.cfAdd;
+        await api.addCloseFriend(uid);
+        friendIds.add(uid);
+        friends = await api.getCloseFriends();
+        haptic('light'); toast('Added to Close Friends ★'); render();
+      } else if (rm) {
+        const uid = rm.dataset.cfRm;
+        await api.removeCloseFriend(uid);
+        friendIds.delete(uid);
+        friends = friends.filter(x => x.id !== uid);
+        toast('Removed from Close Friends'); render();
+      }
+    };
+    $('#cf-main').addEventListener('click', handleClick);
+    $('#cf-search-res').addEventListener('click', handleClick);
+
+    let tmr = 0;
+    $('#cf-find').addEventListener('input', e => {
+      clearTimeout(tmr);
+      const q = e.target.value.trim();
+      const resEl = $('#cf-search-res'), mainEl = $('#cf-main');
+      if (!q) { resEl.hidden = true; mainEl.hidden = false; return; }
+      tmr = setTimeout(async () => {
+        const found = (await api.searchUsers(q)).filter(u => u.id !== me.id);
+        resEl.hidden = false; mainEl.hidden = true;
+        resEl.innerHTML = found.length ? found.map(u => `
+          <div class="user-row">
+            <a class="user-row-main" href="#/u/${esc(u.username)}">${avatar(u, 38)}<span><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span></a>
+            ${friendIds.has(u.id)
+              ? `<button class="btn sm green" data-cf-rm="${esc(u.id)}">✓ Close</button>`
+              : `<button class="btn sm" data-cf-add="${esc(u.id)}">+ Add</button>`}
+          </div>`).join('') : '<div class="empty small"><p>No matching people.</p></div>';
+      }, 220);
+    });
+  };
+  render();
+}
+
+async function viewArchive(t) {
+  paint(t, gridSkeleton());
+  const posts = await api.getArchivedPosts();
+  paint(t, `
+    <h2 class="page-title">Archived Posts (${posts.length})</h2>
+    ${posts.length
+      ? `${grid(posts)}<p class="muted" style="text-align:center;font-size:12px;padding:6px 14px 16px">Tap any archived post and open ••• to unarchive it back to your profile.</p>`
+      : '<div class="empty"><h3>No archived posts</h3><p>Open ••• on any of your posts and choose “Archive Post” to hide it from your profile without deleting it.</p></div>'}`);
 }
 
 // ---------------------------------------------------------------
@@ -2778,6 +4166,38 @@ async function viewSignup(t) {
   window.addEventListener('online', syncOnline);
   window.addEventListener('offline', syncOnline);
   syncOnline();
+
+  // Hide bottom tab bar cleanly whenever iPhone/mobile keyboard opens for typing or commenting!
+  const isTextInput = el => {
+    if (!el) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName !== 'INPUT') return false;
+    const tp = (el.type || 'text').toLowerCase();
+    return ['text', 'search', 'email', 'password', 'url', 'tel', 'number'].includes(tp);
+  };
+  let kbBlurTimer = 0;
+  document.addEventListener('focusin', e => {
+    if (!isTextInput(e.target)) return;
+    clearTimeout(kbBlurTimer);
+    document.body.classList.add('kb-open');
+  });
+  document.addEventListener('focusout', () => {
+    clearTimeout(kbBlurTimer);
+    kbBlurTimer = setTimeout(() => {
+      const vv = window.visualViewport;
+      const vvShrunk = vv ? (window.innerHeight - vv.height > 110) : false;
+      if (!isTextInput(document.activeElement) && !vvShrunk) {
+        document.body.classList.remove('kb-open');
+      }
+    }, 120);
+  });
+  window.visualViewport?.addEventListener('resize', () => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    if (window.innerHeight - vv.height > 110) document.body.classList.add('kb-open');
+    else if (!isTextInput(document.activeElement)) document.body.classList.remove('kb-open');
+  });
+
   if (DEMO) $('#demo-banner').hidden = false;
 
   $view.innerHTML = spinner();
