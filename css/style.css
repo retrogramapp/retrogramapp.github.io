@@ -105,6 +105,8 @@
   --bar-h: 48px;
   --wm-tilt: 0.75deg;
   --safe-top: env(safe-area-inset-top, 0px);
+  --ios-pad: 0px;
+  --top-offset: calc(var(--safe-top) + var(--ios-pad));
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --tab: 56px;
   --noise: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .07 0'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
@@ -229,7 +231,7 @@ body {
   margin: 0;
   color: var(--text);
   font: 14px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif;
-  padding-top: calc(var(--bar-h) + var(--safe-top));
+  padding-top: calc(var(--bar-h) + var(--top-offset));
   padding-bottom: calc(var(--tab) + var(--safe-bottom));
   background:
     repeating-linear-gradient(0deg, var(--linen) 0 1px, transparent 1px 3px),
@@ -237,24 +239,22 @@ body {
     var(--bg);
   min-height: 100vh;
 }
+html.ios-standalone { --ios-pad: 16px; }
+@media (display-mode: standalone) { :root { --ios-pad: 16px; } }
 a { color: var(--link); text-decoration: none; }
 button { font: inherit; cursor: pointer; }
 img, video { display: block; }
 [hidden] { display: none !important; }
 .muted { color: var(--muted); }
 
-/* ---------- Top bar (crisp 3x Retina, zero status-bar haze) ---------- */
+/* ---------- Top bar (crisp 3x Retina, clears iOS status-bar blur) ---------- */
 .topbar {
-  position: fixed; inset: 0 0 auto 0; height: calc(var(--bar-h) + var(--safe-top)); padding-top: var(--safe-top); z-index: 40;
+  position: fixed; inset: 0 0 auto 0; height: calc(var(--bar-h) + var(--top-offset)); padding-top: var(--top-offset); z-index: 40;
   display: flex; align-items: center; justify-content: center;
-  background: linear-gradient(180deg, var(--top-hi) 0%, var(--top) 54%, var(--top-lo) 100%);
+  background: linear-gradient(180deg, var(--top-hi) 0%, var(--top) 62%, var(--top-lo) 100%);
   border-bottom: 1px solid var(--top-edge);
   box-shadow: var(--bar-drop), var(--top-sheen);
   transform: translateZ(0);
-}
-.topbar::before {
-  content: ""; position: absolute; inset: 0 0 auto 0; height: var(--safe-top);
-  background: var(--top-hi); pointer-events: none;
 }
 .logo { display: flex; align-items: center; position: relative; z-index: 1; }
 /* Direct high-res PNG in topbar avoids WebKit's 1x mask+filter blur on Retina OLED */
@@ -277,7 +277,7 @@ img, video { display: block; }
   max-width: 56%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .top-btn {
-  position: absolute; top: calc(var(--safe-top) + 8px); height: 31px; padding: 0 11px;
+  position: absolute; top: calc(var(--top-offset) + 8px); height: 31px; padding: 0 11px;
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   color: var(--top-text); font-size: 12px; font-weight: bold; text-shadow: var(--top-text-shadow);
   background: linear-gradient(rgba(255,255,255,.2), rgba(0,0,0,.14));
@@ -436,7 +436,7 @@ body.dm-screen .tabbar { display: none; }
 }
 @media (min-width: 640px) { .post { margin: 16px 0; border: 1px solid var(--line); border-radius: 4px; } }
 .post-head {
-  position: sticky; top: calc(var(--bar-h) + var(--safe-top)); z-index: 5;
+  position: sticky; top: calc(var(--bar-h) + var(--top-offset)); z-index: 5;
   display: flex; align-items: center; justify-content: space-between;
   padding: 8px 12px; background: var(--card-head); border-bottom: 1px solid var(--line-soft);
 }
@@ -759,7 +759,7 @@ body.dm-screen .tabbar { display: none; }
 
 .dm-thread {
   display: flex; flex-direction: column;
-  height: calc(var(--vvh, 100dvh) - var(--bar-h) - var(--safe-top));
+  height: calc(var(--vvh, 100dvh) - var(--bar-h) - var(--top-offset));
   background: var(--paper); overflow: hidden;
 }
 .dm-msgs {

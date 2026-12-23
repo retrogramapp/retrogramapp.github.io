@@ -13,6 +13,9 @@
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         var tc = document.getElementById('theme-color-meta');
         if (tc) tc.setAttribute('content', dark ? '#3b2a1f' : '#a07155');
+        if (window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches) {
+          document.documentElement.classList.add('ios-standalone');
+        }
       } catch (e) { document.documentElement.dataset.theme = 'light'; }
     })();
   </script>
@@ -27,7 +30,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Retrogram">
   <meta name="format-detection" content="telephone=no">
-  <link rel="stylesheet" href="css/style.css?v=5">
+  <link rel="stylesheet" href="css/style.css?v=6">
 </head>
 <body>
   <header class="topbar">
@@ -133,7 +136,7 @@
   <div id="modal-root" class="modal-root" hidden></div>
   <div id="toast" class="toast" role="status"></div>
 
-  <script type="module" src="js/app.js?v=5"></script>
+  <script type="module" src="js/app.js?v=6"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('./sw.js').catch(function () {});
