@@ -570,12 +570,31 @@ export const api = {
   },
 
   async searchMusic(term) {
-    const q = term.trim().toLowerCase();
+    const q = term.trim();
+    if (!q) return [];
+    try {
+      const json = await new Promise((resolve, reject) => {
+        const cb = '__rgDemoMus_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+        const s = document.createElement('script');
+        const clean = () => { clearTimeout(t); try { delete window[cb]; } catch {} s.remove(); };
+        const t = setTimeout(() => { clean(); reject(new Error('timeout')); }, 7000);
+        window[cb] = d => { clean(); resolve(d); };
+        s.onerror = () => { clean(); reject(new Error('err')); };
+        s.src = `https://itunes.apple.com/search?media=music&entity=song&limit=12&term=${encodeURIComponent(q)}&callback=${cb}`;
+        document.head.appendChild(s);
+      });
+      const list = (json?.results || []).filter(t => t.previewUrl).map(t => ({
+        track: t.trackName, artist: t.artistName,
+        previewUrl: t.previewUrl.replace(/^http:\/\//i, 'https://'),
+        artworkUrl: (t.artworkUrl100 || t.artworkUrl60 || '').replace(/^http:\/\//i, 'https://'),
+      }));
+      if (list.length) return list;
+    } catch {}
     return [
       { track: 'Golden Hour Vibes', artist: 'Analog Tape', previewUrl: '', artworkUrl: '' },
       { track: 'Sunday Film', artist: 'Coastline FM', previewUrl: '', artworkUrl: '' },
       { track: 'Midnight Polaroid', artist: 'Velvet Echo', previewUrl: '', artworkUrl: '' },
-    ].filter(x => !q || x.track.toLowerCase().includes(q) || x.artist.toLowerCase().includes(q));
+    ];
   },
 
   // ---------- Stories, Close Friends & Highlights ----------

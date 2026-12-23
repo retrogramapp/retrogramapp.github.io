@@ -1,9 +1,9 @@
-import { api, DEMO } from './api.js?v=11';
-import { APP_NAME, TAGLINE } from './config.js?v=11';
+import { api, DEMO } from './api.js?v=12';
+import { APP_NAME, TAGLINE } from './config.js?v=12';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=11';
+} from './filters.js?v=12';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -630,7 +630,7 @@ function openEditPostModal(post, articleEl) {
   const card = openModalCard(`
     <h3>Edit Post</h3>
     <form class="form" id="edit-post-form">
-      <label>Location<input id="ep-loc" type="text" maxlength="80" value="${esc(post.location || '')}" placeholder="Add location (e.g. Tampa, FL)"></label>
+      <label>Location<input id="ep-loc" type="text" maxlength="80" value="${esc(post.location || '')}" placeholder="Add location (city, neighborhood, or place)"></label>
       <label>Caption<textarea id="ep-cap" maxlength="2200" rows="4">${esc(post.caption || '')}</textarea></label>
       <div class="row" style="padding:0">
         <button type="button" class="btn" id="ep-cancel">Cancel</button>
@@ -641,10 +641,12 @@ function openEditPostModal(post, articleEl) {
   $('#edit-post-form', card).addEventListener('submit', async e => {
     e.preventDefault();
     try {
+      const locVal = $('#ep-loc', card).value.trim();
       const updated = await api.updatePost(post.id, {
         caption: $('#ep-cap', card).value.trim(),
-        location: $('#ep-loc', card).value.trim(),
+        location: locVal,
       });
+      if (locVal) saveRecentLocation(locVal);
       postCache.set(updated.id, updated);
       closeModal();
       haptic('success');
@@ -695,14 +697,31 @@ function openPickUserModal(title, onPick) {
 }
 
 // ---------------------------------------------------------------
-// Shared Music Audio Controller (Apple iTunes 30s Previews)
+// Shared Music Audio Controller (Persistent <audio> for iOS Safari / Home Screen PWA)
 // ---------------------------------------------------------------
-let activeAudio = null, activeAudioUrl = '', activeAudioBtn = null, activeAudioIdle = '♪ Play';
+let sharedAudio = null, activeAudioUrl = '', activeAudioBtn = null, activeAudioIdle = '♪ Play';
+
+function getSharedAudio() {
+  if (!sharedAudio) {
+    sharedAudio = document.createElement('audio');
+    sharedAudio.setAttribute('playsinline', '');
+    sharedAudio.setAttribute('webkit-playsinline', '');
+    sharedAudio.preload = 'auto';
+    sharedAudio.hidden = true;
+    sharedAudio.addEventListener('ended', stopAllMusic);
+    sharedAudio.addEventListener('error', () => {
+      if (!activeAudioUrl) return;
+      stopAllMusic();
+      toast('Couldn’t play song preview.');
+    });
+    document.body.appendChild(sharedAudio);
+  }
+  return sharedAudio;
+}
 
 function stopAllMusic() {
-  if (activeAudio) {
-    try { activeAudio.pause(); } catch {}
-    activeAudio = null;
+  if (sharedAudio) {
+    try { sharedAudio.pause(); sharedAudio.currentTime = 0; } catch {}
   }
   if (activeAudioBtn) {
     activeAudioBtn.classList.remove('playing');
@@ -713,25 +732,151 @@ function stopAllMusic() {
 }
 
 function toggleMusicPreview(url, btn, playingHtml = '<span class="eq-bars"><i></i><i></i><i></i></span> Playing', idleText = '♪ Play') {
-  if (!url) return toast('No audio preview available for this track.');
-  if (activeAudio && activeAudioUrl === url) {
+  const cleanUrl = (url || '').replace(/^http:\/\//i, 'https://');
+  if (!cleanUrl) return toast('No audio preview available for this track.');
+  if (activeAudioUrl === cleanUrl && sharedAudio && !sharedAudio.paused) {
     stopAllMusic();
     return;
   }
   stopAllMusic();
-  const audio = new Audio(url);
-  audio.volume = 0.85;
-  activeAudio = audio;
-  activeAudioUrl = url;
+  const audio = getSharedAudio();
+  audio.volume = 0.9;
+  audio.src = cleanUrl;
+  activeAudioUrl = cleanUrl;
   activeAudioBtn = btn || null;
   activeAudioIdle = idleText;
   if (btn) {
     btn.classList.add('playing');
     btn.innerHTML = playingHtml;
   }
-  audio.addEventListener('ended', stopAllMusic);
-  audio.addEventListener('error', () => { stopAllMusic(); toast('Couldn’t play song preview.'); });
-  audio.play().catch(() => { stopAllMusic(); toast('Tap again to play preview.'); });
+  const p = audio.play();
+  if (p && typeof p.catch === 'function') {
+    p.catch(() => { stopAllMusic(); toast('Tap again to play preview.'); });
+  }
+}
+
+// ---------------------------------------------------------------
+// Real User Location Helpers (GPS + Reverse Geocode + Live Place Search)
+// ---------------------------------------------------------------
+const LOC_RECENTS_KEY = 'retrogram-recent-locs';
+let cachedUserCoords = null;
+let cachedNearbyPlaces = null;
+
+function getRecentLocations() {
+  try { return JSON.parse(localStorage.getItem(LOC_RECENTS_KEY) || '[]'); } catch { return []; }
+}
+function saveRecentLocation(loc) {
+  const clean = (loc || '').trim();
+  if (!clean) return;
+  try {
+    const next = [clean, ...getRecentLocations().filter(x => x.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+    localStorage.setItem(LOC_RECENTS_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+function buildPlaceCandidates(geo) {
+  if (!geo) return [];
+  const out = [];
+  const add = s => {
+    const c = (s || '').trim();
+    if (c && !out.some(x => x.toLowerCase() === c.toLowerCase())) out.push(c);
+  };
+  const loc = geo.locality || '';
+  const city = geo.city || '';
+  const state = geo.principalSubdivision || '';
+  const country = geo.countryName || '';
+  if (loc && city && loc.toLowerCase() !== city.toLowerCase()) add(`${loc}, ${city}`);
+  if (city && state && city.toLowerCase() !== state.toLowerCase()) add(`${city}, ${state}`);
+  else if (loc && state && loc.toLowerCase() !== state.toLowerCase()) add(`${loc}, ${state}`);
+  if (city && country) add(`${city}, ${country}`);
+  else if (state && country) add(`${state}, ${country}`);
+  // Include clean nearby named areas (skipping bureaucratic administrative labels like taluk/county)
+  const admin = geo.localityInfo?.administrative || [];
+  for (const a of admin.slice().reverse()) {
+    if (a?.name && a.order >= 6 && a.order <= 10 && !/\b(taluk|tehsil|subdistrict|district|county|municipality)\b/i.test(a.name)) {
+      add(state && a.name !== state ? `${a.name}, ${state}` : a.name);
+    }
+  }
+  return out.slice(0, 5);
+}
+
+async function detectUserLocations({ askGps = true } = {}) {
+  let lat = cachedUserCoords?.lat ?? null;
+  let lon = cachedUserCoords?.lon ?? null;
+
+  if (askGps && lat === null && navigator.geolocation) {
+    try {
+      const pos = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: false, timeout: 7000, maximumAge: 300000,
+        });
+      });
+      lat = pos.coords.latitude;
+      lon = pos.coords.longitude;
+      cachedUserCoords = { lat, lon };
+    } catch {}
+  }
+
+  // Primary: BigDataCloud free client-side CORS reverse geocode (works with GPS coords OR automatic IP lookup!)
+  try {
+    const qs = (lat !== null && lon !== null)
+      ? `latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&localityLanguage=en`
+      : `localityLanguage=en`;
+    const res = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?${qs}`);
+    if (res.ok) {
+      const data = await res.json();
+      const places = buildPlaceCandidates(data);
+      if (places.length) {
+        cachedNearbyPlaces = places;
+        return places;
+      }
+    }
+  } catch {}
+
+  // Fallback: OpenStreetMap Nominatim (when GPS coords are available)
+  if (lat !== null && lon !== null) {
+    try {
+      const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}`);
+      if (res.ok) {
+        const d = await res.json();
+        const a = d.address || {};
+        const city = a.city || a.town || a.village || a.suburb || a.county || '';
+        const state = a.state || a.region || '';
+        const country = a.country || '';
+        const hood = a.neighbourhood || a.suburb || '';
+        const out = [];
+        if (hood && city && hood !== city) out.push(`${hood}, ${city}`);
+        if (city && state) out.push(`${city}, ${state}`);
+        if (city && country) out.push(`${city}, ${country}`);
+        if (out.length) {
+          cachedNearbyPlaces = out;
+          return out;
+        }
+      }
+    } catch {}
+  }
+  return [];
+}
+
+async function searchRealPlaces(q) {
+  const clean = (q || '').trim();
+  if (clean.length < 2) return [];
+  const bias = cachedUserCoords ? `&lat=${cachedUserCoords.lat}&lon=${cachedUserCoords.lon}` : '';
+  const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(clean)}&limit=5${bias}`);
+  if (!res.ok) return [];
+  const json = await res.json();
+  const seen = new Set();
+  const out = [];
+  for (const f of (json.features || [])) {
+    const p = f.properties || {};
+    const parts = [p.name, p.city && p.city !== p.name ? p.city : '', p.state || p.country || ''].filter(Boolean);
+    const label = parts.slice(0, 2).join(', ');
+    if (label && !seen.has(label.toLowerCase())) {
+      seen.add(label.toLowerCase());
+      out.push({ label, sub: [p.city, p.state, p.country].filter(Boolean).join(', ') });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------
@@ -782,6 +927,11 @@ function openMusicPickerModal(onPick) {
     clearTimeout(timer);
     timer = setTimeout(() => run(qInp.value), 320);
   });
+  qInp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); run(qInp.value); qInp.blur(); }
+  });
+  // Auto-load popular songs immediately so music appears right away on open!
+  run('Top Hits');
   $('#mus-quick', card).addEventListener('click', e => {
     const b = e.target.closest('[data-mq]');
     if (!b) return;
@@ -934,19 +1084,27 @@ function openCreateStoryModal(onCreated) {
             <div class="song-row">
               <img src="${esc(tr.artworkUrl || DEFAULT_AVATAR)}" alt="">
               <div class="song-row-info"><b>${esc(tr.track)}</b><small>${esc(tr.artist)}</small></div>
+              <button type="button" class="btn sm" data-smp="${i}">▶</button>
               <button type="button" class="btn sm primary" data-smu="${i}">Use</button>
             </div>`).join('') : '<div class="empty small"><p>No songs found.</p></div>';
         } catch (err) { listEl.innerHTML = `<div class="empty small"><p>${esc(err.message)}</p></div>`; }
       }, 300);
     });
     listEl.addEventListener('click', e => {
+      const pb = e.target.closest('[data-smp]');
+      if (pb) {
+        const tr = tracks[+pb.dataset.smp];
+        if (tr) toggleMusicPreview(tr.previewUrl, pb, '❚❚', '▶');
+        return;
+      }
       const b = e.target.closest('[data-smu]');
       if (!b) return;
+      stopAllMusic();
       music = tracks[+b.dataset.smu];
       overlay.remove();
       renderMusSlot();
     });
-    $('#sm-close', overlay).addEventListener('click', () => overlay.remove());
+    $('#sm-close', overlay).addEventListener('click', () => { stopAllMusic(); overlay.remove(); });
   };
 
   $('#st-choose', card).addEventListener('click', () => $('#st-file', card).click());
@@ -1202,7 +1360,7 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
               <span><b>${esc(h.title)}</b><small>${plural(h.stories.length, 'story')}</small></span>
             </button>`).join('')}</div>` : ''}
           <form class="form" id="svhl-new" style="padding:10px 0 0">
-            <label>Or create new highlight<input id="svhl-title" type="text" maxlength="32" placeholder="e.g. Tampa, Travel, Friends"></label>
+            <label>Or create new highlight<input id="svhl-title" type="text" maxlength="32" placeholder="e.g. Travel, Summer, Friends"></label>
             <div class="row" style="padding:0">
               <button type="button" class="btn" id="svhl-cancel">Cancel</button>
               <button type="submit" class="btn primary">Create</button>
@@ -1297,7 +1455,7 @@ async function openCreateHighlightModal(onCreated) {
     const picked = new Set([stories[0].id]);
     $('#hl-body', card).innerHTML = `
       <form class="form" id="hl-form" style="padding:0">
-        <label>Highlight Title<input id="hl-title" type="text" maxlength="32" required placeholder="e.g. Tampa, Travel, Summer"></label>
+        <label>Highlight Title<input id="hl-title" type="text" maxlength="32" required placeholder="e.g. Travel, Summer, Friends"></label>
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;max-height:220px;overflow-y:auto" id="hl-grid">
           ${stories.map(st => `
             <button type="button" data-sid="${esc(st.id)}" style="position:relative;padding:0;border:2.5px solid ${picked.has(st.id) ? 'var(--accent-2)' : 'transparent'};border-radius:5px;overflow:hidden;background:#111">
@@ -1366,7 +1524,7 @@ function openCreateGroupModal() {
   const card = openModalCard(`
     <h3>New Group Chat</h3>
     <form class="form" id="grp-form">
-      <label>Group Name<input id="grp-name" type="text" maxlength="50" required placeholder="e.g. Tampa Photo Club"></label>
+      <label>Group Name<input id="grp-name" type="text" maxlength="50" required placeholder="e.g. Weekend Crew"></label>
       <div class="search" style="margin:0 -16px"><input id="grp-find" type="search" placeholder="Add people…" autocomplete="off"></div>
       <div class="modal-list" id="grp-list">${spinner()}</div>
       <div class="row" style="padding:0">
@@ -3563,12 +3721,10 @@ async function viewNew(t) {
           <div id="post-music-slot">
             <button type="button" class="btn sm" id="add-post-music">♪ Add Music</button>
           </div>
-          <input type="text" id="location" maxlength="80" placeholder="Add location (e.g. Tampa, FL)">
+          <input type="text" id="location" maxlength="80" placeholder="Add location (city, neighborhood, or place)" autocomplete="off">
+          <div id="loc-ac"></div>
           <div class="loc-quick" id="loc-quick">
-            <button type="button" data-loc="Tampa, FL">Tampa, FL</button>
-            <button type="button" data-loc="USF Campus">USF Campus</button>
-            <button type="button" data-loc="Clearwater Beach, FL">Clearwater Beach</button>
-            <button type="button" data-loc="Ybor City, Tampa">Ybor City</button>
+            <button type="button" id="loc-detect" style="border-color:var(--accent-2);color:var(--accent-2);font-weight:bold">📍 Current Location</button>
           </div>
           <textarea id="caption" maxlength="2200" placeholder="Write a caption… add #hashtags or @mentions"></textarea>
           <div id="cap-ac"></div>
@@ -3968,10 +4124,79 @@ async function viewNew(t) {
     buildVideoFilterStrip();
   });
 
-  $('#loc-quick').addEventListener('click', e => {
+  const renderLocChips = (nearby = []) => {
+    const recents = getRecentLocations();
+    const seen = new Set();
+    const all = [...nearby, ...recents].filter(p => {
+      const k = p.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k); return true;
+    }).slice(0, 6);
+    const bar = $('#loc-quick');
+    if (!bar) return;
+    bar.innerHTML = `<button type="button" id="loc-detect" style="border-color:var(--accent-2);color:var(--accent-2);font-weight:bold">📍 Current Location</button>`
+      + all.map(loc => `<button type="button" data-loc="${esc(loc)}">${esc(loc)}</button>`).join('');
+  };
+  renderLocChips(cachedNearbyPlaces || []);
+  // Silently fetch approximate nearby city (no GPS prompt) so suggestions match the user's real area immediately!
+  if (!cachedNearbyPlaces) {
+    detectUserLocations({ askGps: false }).then(places => {
+      if (t === current && places.length) renderLocChips(places);
+    }).catch(() => {});
+  }
+
+  $('#loc-quick').addEventListener('click', async e => {
+    if (e.target.closest('#loc-detect')) {
+      const btn = $('#loc-detect');
+      if (btn) { btn.disabled = true; btn.textContent = '📍 Locating…'; }
+      const places = await detectUserLocations({ askGps: true });
+      if (t !== current) return;
+      renderLocChips(places);
+      if (places.length) {
+        $('#location').value = places[0];
+        haptic('light');
+        toast(`Location set to ${places[0]}`);
+      } else {
+        toast('Couldn’t detect location — type any place name.');
+      }
+      return;
+    }
     const b = e.target.closest('[data-loc]');
-    if (b) $('#location').value = b.dataset.loc;
+    if (b) {
+      $('#location').value = b.dataset.loc;
+      $('#loc-ac').innerHTML = '';
+      haptic('light');
+    }
   });
+
+  // Live place search suggestions as user types in Location
+  let locTimer = 0;
+  const locInp = $('#location'), locAc = $('#loc-ac');
+  locInp.addEventListener('input', () => {
+    clearTimeout(locTimer);
+    const q = locInp.value.trim();
+    if (q.length < 2) { locAc.innerHTML = ''; return; }
+    locTimer = setTimeout(async () => {
+      try {
+        const hits = await searchRealPlaces(q);
+        if (locInp.value.trim() !== q) return;
+        locAc.innerHTML = hits.length
+          ? `<div class="ac-box">${hits.map(h => `
+              <button type="button" class="ac-item" data-pick-loc="${esc(h.label)}">
+                <b>${esc(h.label)}</b><small>${esc(h.sub)}</small>
+              </button>`).join('')}</div>`
+          : '';
+      } catch { locAc.innerHTML = ''; }
+    }, 280);
+  });
+  locAc.addEventListener('click', e => {
+    const b = e.target.closest('[data-pick-loc]');
+    if (!b) return;
+    locInp.value = b.dataset.pickLoc;
+    locAc.innerHTML = '';
+    haptic('light');
+  });
+  locInp.addEventListener('blur', () => setTimeout(() => { locAc.innerHTML = ''; }, 180));
 
   $('#change').addEventListener('click', () => fileInput.click());
 
@@ -3998,17 +4223,19 @@ async function viewNew(t) {
           blob = await canvasToBlob(renderSquare(source, 1080, filter, crop, edits), 0.9);
         }
       }
+      const locVal = $('#location').value.trim();
       const id = await api.createPost({
         blob,
         mediaBlobs,
         videoFile: mediaKind === 'video' ? videoFile : null,
         durationSec: mediaKind === 'video' ? videoDuration : null,
         caption: $('#caption').value.trim(),
-        location: $('#location').value.trim(),
+        location: locVal,
         filter,
         tags: mediaKind === 'image' ? tags : [],
         music: pickedMusic,
       });
+      if (locVal) saveRecentLocation(locVal);
       haptic('success');
       toast('Shared!');
       go(`/p/${id}`);

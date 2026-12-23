@@ -1,7 +1,7 @@
 // Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
 // close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=11';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=12';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
@@ -749,19 +749,55 @@ export const api = {
       .map(([k, count]) => ({ location: labels.get(k), count }));
   },
 
-  // ---------- Music Search (Apple iTunes 30s previews) ----------
+  // ---------- Music Search (CORS-free JSONP: Apple iTunes -> Deezer fallback for iOS Home Screen PWA) ----------
   async searchMusic(term) {
     const q = term.trim();
     if (!q) return [];
-    const res = await fetch(`https://itunes.apple.com/search?media=music&entity=song&limit=12&term=${encodeURIComponent(q)}`);
-    if (!res.ok) throw new Error('Couldn’t reach music search right now.');
-    const json = await res.json();
-    return (json.results || []).filter(t => t.previewUrl).map(t => ({
+    const loadJsonp = url => new Promise((resolve, reject) => {
+      const cbName = '__rgMus_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      const s = document.createElement('script');
+      const cleanup = () => {
+        clearTimeout(timer);
+        try { delete window[cbName]; } catch { window[cbName] = undefined; }
+        s.remove();
+      };
+      const timer = setTimeout(() => { cleanup(); reject(new Error('Music search timed out.')); }, 8000);
+      window[cbName] = data => { cleanup(); resolve(data); };
+      s.onerror = () => { cleanup(); reject(new Error('Music script failed.')); };
+      s.src = `${url}&callback=${cbName}`;
+      document.head.appendChild(s);
+    });
+    const mapItunes = json => (json?.results || []).filter(t => t.previewUrl).map(t => ({
       track: t.trackName,
       artist: t.artistName,
-      previewUrl: t.previewUrl,
-      artworkUrl: t.artworkUrl100 || t.artworkUrl60 || '',
+      previewUrl: t.previewUrl.replace(/^http:\/\//i, 'https://'),
+      artworkUrl: (t.artworkUrl100 || t.artworkUrl60 || '').replace(/^http:\/\//i, 'https://'),
     }));
+    const mapDeezer = json => (json?.data || []).filter(t => t.preview).map(t => ({
+      track: t.title_short || t.title,
+      artist: t.artist?.name || '',
+      previewUrl: t.preview.replace(/^http:\/\//i, 'https://'),
+      artworkUrl: (t.album?.cover_medium || t.album?.cover || '').replace(/^http:\/\//i, 'https://'),
+    }));
+
+    // 1) Apple iTunes JSONP (bypasses iOS Safari/PWA CORS completely)
+    try {
+      const data = await loadJsonp(`https://itunes.apple.com/search?media=music&entity=song&limit=15&term=${encodeURIComponent(q)}`);
+      const tracks = mapItunes(data);
+      if (tracks.length) return tracks;
+    } catch {}
+
+    // 2) Deezer JSONP fallback (30s MP3 previews, also CORS-free)
+    try {
+      const data = await loadJsonp(`https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=15&output=jsonp`);
+      const tracks = mapDeezer(data);
+      if (tracks.length) return tracks;
+    } catch {}
+
+    // 3) Direct fetch fallback
+    const res = await fetch(`https://itunes.apple.com/search?media=music&entity=song&limit=15&term=${encodeURIComponent(q)}`);
+    if (!res.ok) throw new Error('Couldn’t reach music search right now.');
+    return mapItunes(await res.json());
   },
 
   // ---------- Stories, Close Friends & Highlights ----------
