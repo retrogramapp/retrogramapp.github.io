@@ -4,7 +4,7 @@
 
 // The app's name. Change it here and it updates everywhere.
 export const APP_NAME = 'Retrogram';
-export const TAGLINE = 'Time to Rewind';
+export const TAGLINE = '';
 
 // Paste your Supabase project's values here (Supabase dashboard >
 // Project Settings > API). The anon key is safe to put in a public

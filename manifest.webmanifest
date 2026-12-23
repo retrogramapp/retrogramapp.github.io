@@ -1,7 +1,7 @@
 {
   "name": "Retrogram",
   "short_name": "Retrogram",
-  "description": "Time to Rewind — glossy square photo & video sharing.",
+  "description": "Glossy square photo & video sharing.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

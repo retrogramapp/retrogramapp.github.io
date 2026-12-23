@@ -955,7 +955,7 @@ body.dm-screen .tabbar { display: none; }
 .auth-icon { width: 112px; height: 112px; margin-bottom: 14px; filter: drop-shadow(0 8px 14px rgba(0,0,0,.45)); }
 .auth-icon.for-light { display: var(--auth-icon-light); }
 .auth-icon.for-dark { display: var(--auth-icon-dark); }
-.logo.big { margin: 0 0 6px; filter: var(--wm-edge); }
+.logo.big { margin: 0 0 24px; filter: var(--wm-edge); }
 .wordmark.big { width: 290px; height: 71px; margin: 0; }
 .tagline { margin: 0 0 24px; color: var(--auth-soft); letter-spacing: 3px; text-transform: uppercase; font-size: 12px; font-weight: bold; text-shadow: var(--bar-text-shadow); }
 .auth-form { position: relative; width: 100%; max-width: 320px; display: flex; flex-direction: column; }

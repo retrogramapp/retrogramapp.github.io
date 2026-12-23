@@ -1,9 +1,9 @@
-import { api, DEMO } from './api.js?v=7';
-import { APP_NAME, TAGLINE } from './config.js?v=7';
+import { api, DEMO } from './api.js?v=8';
+import { APP_NAME, TAGLINE } from './config.js?v=8';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=7';
+} from './filters.js?v=8';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -2555,7 +2555,7 @@ function authShell(inner) {
     <img class="auth-icon for-light" src="img/icon-light.svg" alt="" width="112" height="112">
     <img class="auth-icon for-dark" src="img/icon.svg" alt="" width="112" height="112">
     <h1 class="logo big"><span class="wordmark big" role="img" aria-label="${esc(APP_NAME)}"></span></h1>
-    <p class="tagline">${esc(TAGLINE)}</p>
+    ${TAGLINE ? `<p class="tagline">${esc(TAGLINE)}</p>` : ''}
     ${inner}
   </div>`;
 }
@@ -2657,7 +2657,7 @@ async function viewSignup(t) {
 // ---------------------------------------------------------------
 (async function start() {
   applyTheme();
-  document.title = `${APP_NAME}: ${TAGLINE}`;
+  document.title = TAGLINE ? `${APP_NAME}: ${TAGLINE}` : APP_NAME;
   $('#back-btn').addEventListener('click', () => history.length > 1 ? history.back() : go('/'));
   $('#top-action').addEventListener('click', () => { if (topActionHandler) topActionHandler(); });
   // Tap Home while already on Home to scroll smoothly to top & refresh!
