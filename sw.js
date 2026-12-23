@@ -1,5 +1,5 @@
 // Retrogram PWA service worker: fast shell caching for iOS Home Screen launch
-const CACHE = 'retrogram-shell-v3';
+const CACHE = 'retrogram-shell-v4';
 const SHELL = [
   './',
   './index.html',
@@ -37,7 +37,7 @@ self.addEventListener('fetch', e => {
   if (url.origin !== location.origin) return;
   // Network-first so updates appear immediately, falling back to cache offline
   e.respondWith(
-    fetch(req).then(res => {
+    fetch(req, { cache: 'no-cache' }).then(res => {
       if (res && res.ok) {
         const copy = res.clone();
         caches.open(CACHE).then(c => c.put(req, copy));

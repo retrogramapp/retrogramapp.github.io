@@ -1,9 +1,9 @@
-import { api, DEMO } from './api.js';
-import { APP_NAME, TAGLINE } from './config.js';
+import { api, DEMO } from './api.js?v=3';
+import { APP_NAME, TAGLINE } from './config.js?v=3';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js';
+} from './filters.js?v=3';
 
 // ---------------------------------------------------------------
 // Helpers & Icons
