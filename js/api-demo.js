@@ -176,6 +176,10 @@ function decorate(p) {
     tags: db.post_tags.filter(t => t.post_id === p.id).map(t => ({
       id: t.id, x: t.x, y: t.y, user: pub(userById(t.tagged_user_id)),
     })).filter(t => t.user),
+    recent_comments: db.comments.filter(c => c.post_id === p.id)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at)).slice(-2)
+      .map(c => ({ id: c.id, body: c.body, created_at: c.created_at, user: pub(userById(c.user_id)) }))
+      .filter(c => c.user),
     like_count: db.likes.filter(l => l.post_id === p.id).length,
     comment_count: db.comments.filter(c => c.post_id === p.id).length,
     liked_by_me: !!me && db.likes.some(l => l.post_id === p.id && l.user_id === me.id),
@@ -611,6 +615,21 @@ export const api = {
       });
     save();
     return { peer, messages };
+  },
+
+  async markDirectRead(otherUserId) {
+    if (!me) return;
+    let changed = false;
+    for (const m of db.direct_messages) {
+      if (m.sender_id === otherUserId && m.recipient_id === me.id && !m.read_at) {
+        m.read_at = new Date().toISOString(); changed = true;
+      }
+    }
+    if (changed) save();
+  },
+
+  subscribeDirect() {
+    return () => {};
   },
 
   async sendDirectMessage({ recipientId, body = '', imageBlob = null, sharedPostId = null }) {

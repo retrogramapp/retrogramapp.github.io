@@ -1,9 +1,9 @@
-import { api, DEMO } from './api.js?v=3';
-import { APP_NAME, TAGLINE } from './config.js?v=3';
+import { api, DEMO } from './api.js?v=5';
+import { APP_NAME, TAGLINE } from './config.js?v=5';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=3';
+} from './filters.js?v=5';
 
 // ---------------------------------------------------------------
 // Helpers & Icons
@@ -88,6 +88,8 @@ const ICON = {
   frame: '<svg viewBox="0 0 24 24"><path d="M3 3h18v18H3V3zm3 3v12h12V6H6z"/></svg>',
   sliders: '<svg viewBox="0 0 24 24"><path d="M4 7h16v2H4zm0 8h16v2H4z"/><circle cx="9" cy="8" r="2.5"/><circle cx="15" cy="16" r="2.5"/></svg>',
   videoCam: '<svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h10A1.5 1.5 0 0 1 16 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 3 17.5v-11zM17 10l4.5-3v10L17 14v-4z"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.6-3.7 2.2-.8-1.3L11.5 11.7V6.5H13v6.1z"/></svg>',
+  bubble: '<svg viewBox="0 0 24 24"><path d="M12 3C6.5 3 2 6.6 2 11c0 2.4 1.3 4.5 3.4 6L4.3 21l4.4-2.3c1 .2 2.1.3 3.3.3 5.5 0 10-3.6 10-8s-4.5-8-10-8z"/></svg>',
 };
 
 // ---------------------------------------------------------------
@@ -318,8 +320,16 @@ function openPickUserModal(title, onPick) {
 // ---------------------------------------------------------------
 let current = 0;
 let routedAs = null;
+let lastPath = null;
+let routeCleanup = null;
+const scrollMemory = new Map();
 const postCache = new Map();
 let topActionHandler = null;
+
+function setCleanup(fn) {
+  if (routeCleanup) { try { routeCleanup(); } catch {} }
+  routeCleanup = fn;
+}
 
 function paint(token, html) {
   if (token !== current) return false;
@@ -361,10 +371,16 @@ const routes = [
 ];
 
 async function route() {
+  if (lastPath) scrollMemory.set(lastPath, window.scrollY);
+  setCleanup(null);
+  document.body.classList.remove('dm-screen');
+  document.documentElement.style.removeProperty('--vvh');
+  document.documentElement.style.removeProperty('--kb-safe-bottom');
   closeModal();
   setTopAction(null);
   let path = location.hash.slice(1) || '/';
   if (!path.startsWith('/')) path = '/';
+  lastPath = path;
   const me = api.currentUser();
   routedAs = me?.id || null;
   const isAuthPage = path === '/login' || path === '/signup';
@@ -378,9 +394,13 @@ async function route() {
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (!m) continue;
+    const savedY = scrollMemory.get(path) || 0;
     window.scrollTo(0, 0);
     try {
       await fn(token, ...m.slice(1).map(decodeURIComponent));
+      if (token === current && savedY > 0 && (path === '/' || path === '/explore')) {
+        requestAnimationFrame(() => window.scrollTo(0, savedY));
+      }
     } catch (e) {
       console.error(e);
       paint(token, errorBox(e.message || String(e)));
@@ -433,11 +453,32 @@ function updateChrome(path, me) {
 }
 
 const seenKey = () => `retrogram-activity-seen-${api.currentUser()?.id}`;
+let pillShownFor = '';
 async function checkActivity() {
   try {
     const [items, reqs] = await Promise.all([api.getActivity(), api.getFollowRequests()]);
     const seen = localStorage.getItem(seenKey()) || '';
-    $('#activity-dot').hidden = !(reqs.length > 0 || (items[0] && items[0].created_at > seen));
+    const fresh = items.filter(i => i.created_at > seen);
+    const hasNew = reqs.length > 0 || fresh.length > 0;
+    $('#activity-dot').hidden = !hasNew;
+    const pill = $('#activity-pill');
+    const latestTs = fresh[0]?.created_at || (reqs.length ? `req:${reqs.length}` : '');
+    if (hasNew && latestTs && latestTs !== pillShownFor && location.hash === '#/') {
+      pillShownFor = latestTs;
+      const likes = fresh.filter(i => i.type === 'like').length;
+      const comments = fresh.filter(i => i.type === 'comment').length;
+      const people = fresh.filter(i => i.type === 'follow' || i.type === 'tag').length + reqs.length;
+      const parts = [];
+      if (likes) parts.push(`♥ ${likes}`);
+      if (comments) parts.push(`💬 ${comments}`);
+      if (people) parts.push(`👤 ${people}`);
+      if (parts.length && pill) {
+        pill.textContent = parts.join('  ');
+        pill.hidden = false;
+        clearTimeout(checkActivity._pt);
+        checkActivity._pt = setTimeout(() => { pill.hidden = true; }, 4500);
+      }
+    }
   } catch {}
 }
 
@@ -478,6 +519,12 @@ function postCard(p, { full = false } = {}) {
       `<a class="tag-pin" href="#/u/${esc(t.user.username)}" style="left:${(t.x * 100).toFixed(1)}%;top:${(t.y * 100).toFixed(1)}%">@${esc(t.user.username)}</a>`
     ).join('')}</div>` : '';
 
+  const inlineComments = !full && (p.recent_comments?.length > 0)
+    ? `<div class="inline-comments">${p.recent_comments.map(c =>
+        `<p>${userLink(c.user)} ${richText(c.body)}</p>`).join('')}</div>`
+    : '';
+  const showViewAll = !full && p.comment_count > (p.recent_comments?.length || 0);
+
   return `
   <article class="post" data-id="${esc(p.id)}">
     <header class="post-head">
@@ -488,7 +535,7 @@ function postCard(p, { full = false } = {}) {
           ${locHtml}
         </div>
       </div>
-      <span class="ago">${timeAgo(p.created_at)}</span>
+      <span class="ago">${ICON.clock}${timeAgo(p.created_at)}</span>
     </header>
     <div class="post-img" data-action="tap">
       ${mediaHtml}
@@ -505,8 +552,8 @@ function postCard(p, { full = false } = {}) {
     <div class="post-meta">
       <button class="likes" data-action="show-likes">${likeLine(p.like_count)}</button>
       ${p.caption ? `<p class="caption">${userLink(p.user)} ${richText(p.caption)}</p>` : ''}
-      ${!full && p.comment_count > 0
-        ? `<a class="view-comments" href="#/p/${esc(p.id)}">View all ${plural(p.comment_count, 'comment')}</a>` : ''}
+      ${showViewAll ? `<a class="view-comments" href="#/p/${esc(p.id)}">${ICON.bubble} view all ${plural(p.comment_count, 'comment')}</a>` : ''}
+      ${inlineComments}
     </div>
   </article>`;
 }
@@ -832,7 +879,7 @@ async function viewPost(t, id) {
       <ul id="comment-list">${comments.map(c => commentItem(c, me, p)).join('')}</ul>
       <form id="comment-form" class="comment-form">
         ${avatar(me, 28)}
-        <input id="comment-input" maxlength="500" placeholder="Add a comment…" autocomplete="off">
+        <input id="comment-input" maxlength="500" placeholder="Add a comment…" autocomplete="off" enterkeyhint="send" autocapitalize="sentences" autocorrect="on">
         <button class="link-btn" type="submit">Post</button>
       </form>
     </section>`)) return;
@@ -1183,38 +1230,56 @@ async function viewFollowRequests(t) {
 }
 
 // ---------------------------------------------------------------
-// Direct Messages (Retrogram Direct)
+// Direct Messages (Retrogram Direct — Live Realtime + Native iOS Keyboard)
 // ---------------------------------------------------------------
 async function viewDirectInbox(t) {
   setTopAction('+ New', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`)));
   paint(t, spinner());
-  const inbox = await api.getDirectInbox();
-  checkDirectBadge();
-  paint(t, `
-    <h2 class="page-title">Direct Messages</h2>
-    <div class="list">${inbox.length ? inbox.map(c => {
-      const preview = c.last.body || (c.last.image_url ? '📷 Sent a photo' : '📎 Shared a post');
-      return `<a class="dm-row ${c.unread ? 'unread' : ''}" href="#/direct/${esc(c.user.id)}">
-        ${avatar(c.user, 44)}
-        <div class="dm-row-body">
-          <div class="dm-row-top"><b>${esc(c.user.username)}</b><span class="ago">${timeAgo(c.last.created_at)}</span></div>
-          <div class="dm-preview">${esc(preview)}</div>
-        </div>
-        ${c.unread ? '<span class="dm-dot"></span>' : ''}
-      </a>`;
-    }).join('') : `
-      <div class="empty">
-        <h3>Retrogram Direct</h3>
-        <p>Send private photos, posts, and messages directly to friends.</p>
-        <p><button class="btn primary" id="start-dm">Send a message</button></p>
-      </div>`}</div>`);
-  $('#start-dm')?.addEventListener('click', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`)));
+
+  const drawInbox = async () => {
+    const inbox = await api.getDirectInbox();
+    if (t !== current) return;
+    checkDirectBadge();
+    paint(t, `
+      <h2 class="page-title">Direct Messages</h2>
+      <div class="list">${inbox.length ? inbox.map(c => {
+        const preview = c.last.body || (c.last.image_url ? '📷 Sent a photo' : '📎 Shared a post');
+        return `<a class="dm-row ${c.unread ? 'unread' : ''}" href="#/direct/${esc(c.user.id)}">
+          ${avatar(c.user, 44)}
+          <div class="dm-row-body">
+            <div class="dm-row-top"><b>${esc(c.user.username)}</b><span class="ago">${timeAgo(c.last.created_at)}</span></div>
+            <div class="dm-preview">${esc(preview)}</div>
+          </div>
+          ${c.unread ? '<span class="dm-dot"></span>' : ''}
+        </a>`;
+      }).join('') : `
+        <div class="empty">
+          <h3>Retrogram Direct</h3>
+          <p>Send private photos, posts, and messages directly to friends.</p>
+          <p><button class="btn primary" id="start-dm">Send a message</button></p>
+        </div>`}</div>`);
+    $('#start-dm')?.addEventListener('click', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`)));
+  };
+
+  await drawInbox();
+  if (t !== current) return;
+
+  const unsub = api.subscribeDirect(() => { if (t === current) drawInbox().catch(() => {}); });
+  const iv = setInterval(() => { if (t === current && !document.hidden) drawInbox().catch(() => {}); }, 6000);
+  setCleanup(() => { unsub(); clearInterval(iv); });
 }
 
 async function viewDirectThread(t, otherUserId) {
+  document.body.classList.add('dm-screen');
   paint(t, spinner());
-  const { peer, messages } = await api.getDirectThread(otherUserId);
-  if (!peer) return paint(t, '<div class="empty"><h3>User not found</h3></div>');
+  const data = await api.getDirectThread(otherUserId);
+  if (t !== current) return;
+  const { peer } = data;
+  let messages = data.messages;
+  if (!peer) {
+    document.body.classList.remove('dm-screen');
+    return paint(t, '<div class="empty"><h3>User not found</h3></div>');
+  }
   $('#top-title').textContent = peer.username;
   setTopAction('Profile', () => go(`/u/${peer.username}`));
   checkDirectBadge();
@@ -1228,43 +1293,123 @@ async function viewDirectThread(t, otherUserId) {
         <span><b>@${esc(m.shared_post.user?.username || '')}</b> ${esc(m.shared_post.caption || 'View post')}</span>
       </a>` : '';
     const photo = m.image_url ? `<img class="dm-photo" src="${esc(m.image_url)}" alt="Photo">` : '';
-    return `<div class="dm-bubble ${mine ? 'me' : 'them'}">
+    return `<div class="dm-bubble ${mine ? 'me' : 'them'}" data-mid="${esc(m.id)}">
       ${shared}${photo}
       ${m.body ? `<div>${esc(m.body)}</div>` : ''}
       <div class="dm-time">${timeAgo(m.created_at)}</div>
     </div>`;
   };
 
+  const renderSeen = list => {
+    const last = list[list.length - 1];
+    return (last && last.sender_id === me.id && last.read_at) ? '<div class="dm-seen">Seen</div>' : '';
+  };
+
+  const renderAllMsgs = list => list.length
+    ? list.map(renderMsg).join('') + renderSeen(list)
+    : `<div class="empty small"><p>Say hi to <b>@${esc(peer.username)}</b>!</p></div>`;
+
   if (!paint(t, `
-    <div class="dm-thread">
-      <div class="dm-msgs" id="dm-msgs">
-        ${messages.length ? messages.map(renderMsg).join('') : `<div class="empty small"><p>Say hi to <b>@${esc(peer.username)}</b>!</p></div>`}
-      </div>
+    <div class="dm-thread" id="dm-thread">
+      <div class="dm-msgs" id="dm-msgs">${renderAllMsgs(messages)}</div>
       <form class="dm-compose" id="dm-form">
         <label class="dm-cam" aria-label="Send photo">${ICON.camera}<input type="file" id="dm-photo" accept="image/*" hidden></label>
-        <input type="text" id="dm-input" maxlength="1000" placeholder="Message @${esc(peer.username)}…" autocomplete="off">
-        <button class="btn sm primary" type="submit">Send</button>
+        <input type="text" id="dm-input" maxlength="1000" placeholder="Message…" autocomplete="off"
+               enterkeyhint="send" autocapitalize="sentences" autocorrect="on" spellcheck="true">
+        <button class="btn sm primary" id="dm-send" type="submit">Send</button>
       </form>
     </div>`)) return;
 
   const msgsEl = $('#dm-msgs');
-  const scrollEnd = () => window.scrollTo(0, document.body.scrollHeight);
+  const inp = $('#dm-input');
+  const sendBtn = $('#dm-send');
+  const scrollEnd = (smooth = false) => {
+    if (!msgsEl) return;
+    msgsEl.scrollTo({ top: msgsEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  };
   scrollEnd();
 
+  // Keep top bar rock-solid and composer riding smoothly right above the iPhone keyboard!
+  const syncViewport = () => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    const kbOpen = window.innerHeight - vv.height > 110;
+    document.documentElement.style.setProperty('--kb-safe-bottom', kbOpen ? '0px' : 'var(--safe-bottom)');
+    if (vv.offsetTop > 0) window.scrollTo(0, 0);
+    if (kbOpen) requestAnimationFrame(() => scrollEnd(false));
+  };
+  syncViewport();
+  window.visualViewport?.addEventListener('resize', syncViewport);
+  window.visualViewport?.addEventListener('scroll', syncViewport);
+
+  // Prevent Send button tap from blurring the input and bouncing the iPhone keyboard closed!
+  sendBtn.addEventListener('pointerdown', e => {
+    if (document.activeElement === inp) e.preventDefault();
+  });
+
+  // Live sync helper (used by both Realtime push & fallback poll)
+  let syncing = false;
+  const syncThread = async () => {
+    if (syncing || t !== current) return;
+    syncing = true;
+    try {
+      const fresh = await api.getDirectThread(otherUserId);
+      if (t !== current) return;
+      const oldLastId = messages[messages.length - 1]?.id;
+      const newLastId = fresh.messages[fresh.messages.length - 1]?.id;
+      const oldSeen = !!messages[messages.length - 1]?.read_at;
+      const newSeen = !!fresh.messages[fresh.messages.length - 1]?.read_at;
+      if (fresh.messages.length !== messages.length || oldLastId !== newLastId || oldSeen !== newSeen) {
+        const nearBottom = (msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight) < 120;
+        messages = fresh.messages;
+        msgsEl.innerHTML = renderAllMsgs(messages);
+        if (nearBottom || newLastId !== oldLastId) scrollEnd(true);
+        checkDirectBadge();
+      }
+    } catch {}
+    syncing = false;
+  };
+
+  const unsub = api.subscribeDirect(payload => {
+    const row = payload?.new || payload?.old;
+    if (!row) return;
+    const isThisChat =
+      (row.sender_id === otherUserId && row.recipient_id === me.id) ||
+      (row.sender_id === me.id && row.recipient_id === otherUserId);
+    if (isThisChat) syncThread();
+  });
+  const poll = setInterval(() => { if (!document.hidden) syncThread(); }, 4000);
+  const onVis = () => { if (!document.hidden) syncThread(); };
+  document.addEventListener('visibilitychange', onVis);
+
+  setCleanup(() => {
+    unsub();
+    clearInterval(poll);
+    document.removeEventListener('visibilitychange', onVis);
+    window.visualViewport?.removeEventListener('resize', syncViewport);
+    window.visualViewport?.removeEventListener('scroll', syncViewport);
+  });
+
+  let sending = false;
   $('#dm-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const inp = $('#dm-input');
+    if (sending) return;
     const body = inp.value.trim();
     if (!body) return;
-    inp.disabled = true;
+    sending = true;
+    inp.value = '';
     try {
       const m = await api.sendDirectMessage({ recipientId: otherUserId, body });
-      $('.empty', msgsEl)?.remove();
-      msgsEl.insertAdjacentHTML('beforeend', renderMsg(m));
-      inp.value = '';
-      scrollEnd();
-    } catch (err) { toast(err.message); }
-    inp.disabled = false; inp.focus();
+      messages.push(m);
+      msgsEl.innerHTML = renderAllMsgs(messages);
+      scrollEnd(true);
+    } catch (err) {
+      inp.value = body;
+      toast(err.message);
+    }
+    sending = false;
+    inp.focus({ preventScroll: true });
   });
 
   $('#dm-photo').addEventListener('change', async e => {
@@ -1274,9 +1419,9 @@ async function viewDirectThread(t, otherUserId) {
       const c = renderSquare(await loadImage(f), 800, 'normal');
       const blob = await canvasToBlob(c, 0.85);
       const m = await api.sendDirectMessage({ recipientId: otherUserId, imageBlob: blob });
-      $('.empty', msgsEl)?.remove();
-      msgsEl.insertAdjacentHTML('beforeend', renderMsg(m));
-      scrollEnd();
+      messages.push(m);
+      msgsEl.innerHTML = renderAllMsgs(messages);
+      scrollEnd(true);
     } catch (err) { toast(err.message); }
     e.target.value = '';
   });
@@ -2013,6 +2158,16 @@ async function viewSignup(t) {
   document.title = `${APP_NAME}: ${TAGLINE}`;
   $('#back-btn').addEventListener('click', () => history.length > 1 ? history.back() : go('/'));
   $('#top-action').addEventListener('click', () => { if (topActionHandler) topActionHandler(); });
+  // Tap Home while already on Home to scroll smoothly to top & refresh!
+  $('#tab-home').addEventListener('click', e => {
+    if ((location.hash || '#/') === '#/') {
+      e.preventDefault();
+      scrollMemory.set('/', 0);
+      if (window.scrollY > 20) window.scrollTo({ top: 0, behavior: 'smooth' });
+      else route();
+    }
+  });
+  $('#tab-activity').addEventListener('click', () => { $('#activity-pill').hidden = true; });
   if (DEMO) $('#demo-banner').hidden = false;
 
   $view.innerHTML = spinner();
@@ -2023,7 +2178,17 @@ async function viewSignup(t) {
     $view.innerHTML = errorBox('Couldn’t connect to the server. Check your Supabase settings in js/config.js. (' + e.message + ')');
     return;
   }
-  api.onAuthChange(u => { if ((u?.id || null) !== routedAs) route(); });
+  // Keep Direct unread badge updated live across the app
+  let globalDmUnsub = null;
+  const bindGlobalDm = u => {
+    if (globalDmUnsub) { try { globalDmUnsub(); } catch {} globalDmUnsub = null; }
+    if (u) globalDmUnsub = api.subscribeDirect(() => checkDirectBadge());
+  };
+  bindGlobalDm(api.currentUser());
+  api.onAuthChange(u => {
+    bindGlobalDm(u);
+    if ((u?.id || null) !== routedAs) route();
+  });
   window.addEventListener('hashchange', route);
   route();
 })();

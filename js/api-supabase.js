@@ -43,13 +43,27 @@ async function decorate(rows) {
   const ids = rows.map(r => r.id);
   let liked = new Set();
   let saved = new Set();
+  const commentMap = new Map();
+  const tasks = [
+    sb.from('comments')
+      .select(`id, post_id, body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS})`)
+      .in('post_id', ids).order('created_at', { ascending: false }).limit(Math.min(120, ids.length * 4)),
+  ];
   if (me) {
-    const [likeRes, saveRes] = await Promise.all([
+    tasks.push(
       sb.from('likes').select('post_id').eq('user_id', me.id).in('post_id', ids),
       sb.from('bookmarks').select('post_id').eq('user_id', me.id).in('post_id', ids),
-    ]);
-    liked = new Set(chk(likeRes).map(r => r.post_id));
-    saved = new Set(chk(saveRes).map(r => r.post_id));
+    );
+  }
+  const results = await Promise.all(tasks);
+  for (const c of chk(results[0])) {
+    if (!c.user) continue;
+    const arr = commentMap.get(c.post_id) || [];
+    if (arr.length < 2) { arr.push(c); commentMap.set(c.post_id, arr); }
+  }
+  if (me) {
+    liked = new Set(chk(results[1]).map(r => r.post_id));
+    saved = new Set(chk(results[2]).map(r => r.post_id));
   }
   return rows.map(r => ({
     id: r.id,
@@ -66,6 +80,7 @@ async function decorate(rows) {
     tags: (r.tags || []).filter(t => t.user).map(t => ({
       id: t.id, x: Number(t.x), y: Number(t.y), user: t.user,
     })),
+    recent_comments: (commentMap.get(r.id) || []).slice().reverse(),
     like_count: r.likes?.[0]?.count ?? 0,
     comment_count: r.comments?.[0]?.count ?? 0,
     liked_by_me: liked.has(r.id),
@@ -634,6 +649,28 @@ export const api = {
       await sb.from('direct_messages').update({ read_at: new Date().toISOString() }).in('id', unreadIds);
     }
     return { peer, messages };
+  },
+
+  async markDirectRead(otherUserId) {
+    if (!me) return;
+    await sb.from('direct_messages')
+      .update({ read_at: new Date().toISOString() })
+      .eq('sender_id', otherUserId).eq('recipient_id', me.id).is('read_at', null);
+  },
+
+  subscribeDirect(onChange) {
+    if (!me) return () => {};
+    const ch = sb.channel(`dm-${me.id}-${Date.now()}`)
+      .on('postgres_changes', {
+        event: '*', schema: 'public', table: 'direct_messages',
+        filter: `recipient_id=eq.${me.id}`,
+      }, payload => onChange(payload))
+      .on('postgres_changes', {
+        event: '*', schema: 'public', table: 'direct_messages',
+        filter: `sender_id=eq.${me.id}`,
+      }, payload => onChange(payload))
+      .subscribe();
+    return () => { try { sb.removeChannel(ch); } catch {} };
   },
 
   async sendDirectMessage({ recipientId, body = '', imageBlob = null, sharedPostId = null }) {

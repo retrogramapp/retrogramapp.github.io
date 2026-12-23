@@ -27,7 +27,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Retrogram">
   <meta name="format-detection" content="telephone=no">
-  <link rel="stylesheet" href="css/style.css?v=3">
+  <link rel="stylesheet" href="css/style.css?v=5">
 </head>
 <body>
   <header class="topbar">
@@ -35,7 +35,7 @@
       <svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span>Back</span>
     </button>
-    <a class="logo" id="top-logo" href="#/" aria-label="Retrogram home"><span class="wordmark" role="img" aria-label="Retrogram"></span></a>
+    <a class="logo" id="top-logo" href="#/" aria-label="Retrogram home"><img class="wordmark-img" src="img/wordmark.png" alt="Retrogram" width="124" height="30"></a>
     <span class="top-title" id="top-title" hidden></span>
     <a id="top-direct" class="top-btn right icon-only" href="#/direct" aria-label="Direct messages" hidden>
       <svg viewBox="0 0 24 24">
@@ -117,6 +117,7 @@
       </svg>
       <span>Activity</span>
       <i class="badge-dot" id="activity-dot" hidden></i>
+      <span class="activity-pill" id="activity-pill" hidden></span>
     </a>
     <a id="tab-profile" href="#/" aria-label="Profile">
       <svg viewBox="0 0 24 24">
@@ -132,7 +133,7 @@
   <div id="modal-root" class="modal-root" hidden></div>
   <div id="toast" class="toast" role="status"></div>
 
-  <script type="module" src="js/app.js?v=3"></script>
+  <script type="module" src="js/app.js?v=5"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('./sw.js').catch(function () {});
