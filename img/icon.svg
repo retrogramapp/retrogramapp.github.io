@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5f4737"/><stop offset=".45" stop-color="#2f2118"/><stop offset="1" stop-color="#140c07"/>
+    </linearGradient>
+    <linearGradient id="bevel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".35"/><stop offset=".5" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#000" stop-opacity=".6"/>
+    </linearGradient>
+    <radialGradient id="vig" cx=".5" cy=".55" r=".6">
+      <stop offset=".6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".45"/>
+    </radialGradient>
+    <linearGradient id="gl" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset="1" stop-color="#fff" stop-opacity=".02"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbfaf8"/><stop offset=".5" stop-color="#dcd8d3"/><stop offset="1" stop-color="#a49d96"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity=".1"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.8"/></filter>
+    <clipPath id="rwclip"><path d="M24 60 L60 36 L60 84 Z M60 60 L96 36 L96 84 Z"/></clipPath>
+  </defs>
+  <rect x="2" y="2" width="116" height="116" rx="26" fill="url(#tile)" stroke="#0f0905" stroke-width="1.5"/>
+  <rect x="2" y="2" width="116" height="116" rx="26" fill="url(#vig)"/>
+  <rect x="3.6" y="3.6" width="112.8" height="112.8" rx="24.5" fill="none" stroke="url(#bevel)" stroke-width="2"/>
+  <g transform="translate(-3 -2)">
+    <path d="M24 60 L60 36 L60 84 Z M60 60 L96 36 L96 84 Z" transform="translate(0 7)" fill="#0a0603" opacity=".75" stroke="#0a0603" stroke-width="6" stroke-linejoin="round" filter="url(#soft)"/>
+    <path d="M24 60 L60 36 L60 84 Z M60 60 L96 36 L96 84 Z" transform="translate(0 4)" fill="#4a3f37" stroke="#4a3f37" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M24 60 L60 36 L60 84 Z M60 60 L96 36 L96 84 Z" transform="translate(0 2)" fill="#7a6f66" stroke="#7a6f66" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M24 60 L60 36 L60 84 Z M60 60 L96 36 L96 84 Z" fill="url(#face)" stroke="url(#face)" stroke-width="6" stroke-linejoin="round"/>
+    <rect x="0" y="30" width="120" height="30" fill="url(#shine)" opacity=".6" clip-path="url(#rwclip)"/>
+  </g>
+  <path d="M4 30 Q4 4 30 4 H90 Q116 4 116 30 V50 Q60 38 4 56 Z" fill="url(#gl)"/>
+</svg>

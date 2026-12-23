@@ -1,0 +1,17 @@
+{
+  "name": "Retrogram",
+  "short_name": "Retrogram",
+  "description": "Time to Rewind — glossy square photo & video sharing.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ece4d8",
+  "theme_color": "#a07155",
+  "icons": [
+    { "src": "img/apple-touch-icon-180.png", "sizes": "180x180", "type": "image/png", "purpose": "any maskable" },
+    { "src": "img/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "img/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "img/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
