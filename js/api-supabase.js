@@ -9,8 +9,8 @@ let me = null;
 const USER_COLS = 'id, username, full_name, avatar_url, is_private';
 const POST_SELECT =
   `id, image_url, caption, filter, location, media_type, video_url, duration_sec, hashtags, created_at, user_id,
-   user:profiles(${USER_COLS}), likes(count), comments(count),
-   tags:post_tags(id, x, y, user:profiles(${USER_COLS}))`;
+   user:profiles!posts_user_id_fkey(${USER_COLS}), likes(count), comments(count),
+   tags:post_tags(id, x, y, user:profiles!post_tags_tagged_user_id_fkey(${USER_COLS}))`;
 
 function chk({ data, error }) {
   if (error) throw new Error(friendly(error.message));
@@ -330,7 +330,7 @@ export const api = {
 
   async getTaggedPosts(userId) {
     const rows = chk(await sb.from('post_tags')
-      .select('post:posts!inner(id, image_url, media_type, created_at)')
+      .select('post:posts!post_tags_post_id_fkey!inner(id, image_url, media_type, created_at)')
       .eq('tagged_user_id', userId).order('created_at', { ascending: false }).limit(60));
     return rows.map(r => r.post).filter(Boolean);
   },
@@ -338,7 +338,7 @@ export const api = {
   async getSavedPosts() {
     requireMe();
     const rows = chk(await sb.from('bookmarks')
-      .select('post:posts!inner(id, image_url, media_type, created_at)')
+      .select('post:posts!bookmarks_post_id_fkey!inner(id, image_url, media_type, created_at)')
       .eq('user_id', me.id).order('created_at', { ascending: false }).limit(60));
     return rows.map(r => r.post).filter(Boolean);
   },
@@ -455,7 +455,7 @@ export const api = {
 
   async getPostLikes(postId) {
     const [rows, mySet] = await Promise.all([
-      sb.from('likes').select(`u:profiles(${USER_COLS})`).eq('post_id', postId).order('created_at', { ascending: false }).limit(100),
+      sb.from('likes').select(`u:profiles!likes_user_id_fkey(${USER_COLS})`).eq('post_id', postId).order('created_at', { ascending: false }).limit(100),
       getMyFollowingSet(),
     ]);
     return chk(rows).map(r => r.u).filter(Boolean).map(u => ({ ...u, is_following: mySet.has(u.id) }));
@@ -474,7 +474,7 @@ export const api = {
 
   async getComments(postId) {
     return chk(await sb.from('comments')
-      .select(`id, body, created_at, user:profiles(${USER_COLS})`)
+      .select(`id, body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS})`)
       .eq('post_id', postId).order('created_at', { ascending: true }));
   },
 
@@ -482,7 +482,7 @@ export const api = {
     requireMe();
     return chk(await sb.from('comments')
       .insert({ post_id: postId, user_id: me.id, body })
-      .select(`id, body, created_at, user:profiles(${USER_COLS})`).single());
+      .select(`id, body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS})`).single());
   },
 
   async deleteComment(id) {
@@ -493,18 +493,17 @@ export const api = {
   // Activity -> You: likes, comments, follows, and photo tags on your stuff
   async getActivity() {
     requireMe();
-    const postCols = 'post:posts!inner(id, image_url, user_id)';
     const [likes, comments, follows, tags] = await Promise.all([
-      sb.from('likes').select(`created_at, user:profiles(${USER_COLS}), ${postCols}`)
+      sb.from('likes').select(`created_at, user:profiles!likes_user_id_fkey(${USER_COLS}), post:posts!likes_post_id_fkey!inner(id, image_url, user_id)`)
         .eq('post.user_id', me.id).neq('user_id', me.id)
         .order('created_at', { ascending: false }).limit(40),
-      sb.from('comments').select(`body, created_at, user:profiles(${USER_COLS}), ${postCols}`)
+      sb.from('comments').select(`body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS}), post:posts!comments_post_id_fkey!inner(id, image_url, user_id)`)
         .eq('post.user_id', me.id).neq('user_id', me.id)
         .order('created_at', { ascending: false }).limit(40),
       sb.from('follows').select(`created_at, user:profiles!follows_follower_id_fkey(${USER_COLS})`)
         .eq('following_id', me.id)
         .order('created_at', { ascending: false }).limit(40),
-      sb.from('post_tags').select(`created_at, post:posts!inner(id, image_url, user:profiles(${USER_COLS}))`)
+      sb.from('post_tags').select(`created_at, post:posts!post_tags_post_id_fkey!inner(id, image_url, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .eq('tagged_user_id', me.id)
         .order('created_at', { ascending: false }).limit(20),
     ]);
@@ -524,11 +523,10 @@ export const api = {
     requireMe();
     const followingIds = [...(await getMyFollowingSet())];
     if (!followingIds.length) return [];
-    const postCols = `post:posts!inner(id, image_url, user:profiles(${USER_COLS}))`;
     const [likes, comments, follows] = await Promise.all([
-      sb.from('likes').select(`created_at, user:profiles(${USER_COLS}), ${postCols}`)
+      sb.from('likes').select(`created_at, user:profiles!likes_user_id_fkey(${USER_COLS}), post:posts!likes_post_id_fkey!inner(id, image_url, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .in('user_id', followingIds).order('created_at', { ascending: false }).limit(30),
-      sb.from('comments').select(`body, created_at, user:profiles(${USER_COLS}), ${postCols}`)
+      sb.from('comments').select(`body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS}), post:posts!comments_post_id_fkey!inner(id, image_url, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .in('user_id', followingIds).order('created_at', { ascending: false }).limit(30),
       sb.from('follows').select(`created_at, user:profiles!follows_follower_id_fkey(${USER_COLS}), target:profiles!follows_following_id_fkey(${USER_COLS})`)
         .in('follower_id', followingIds).order('created_at', { ascending: false }).limit(30),
@@ -624,7 +622,7 @@ export const api = {
       sb.from('profiles').select(USER_COLS).eq('id', otherUserId).maybeSingle(),
       sb.from('direct_messages')
         .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, read_at, created_at,
-                 shared_post:posts(id, image_url, caption, user:profiles(${USER_COLS}))`)
+                 shared_post:posts!direct_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .or(`and(sender_id.eq.${me.id},recipient_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},recipient_id.eq.${me.id})`)
         .order('created_at', { ascending: true }).limit(150),
     ]);
@@ -655,7 +653,7 @@ export const api = {
         shared_post_id: sharedPostId || null,
       })
       .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, read_at, created_at,
-               shared_post:posts(id, image_url, caption, user:profiles(${USER_COLS}))`)
+               shared_post:posts!direct_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
       .single());
   },
 
