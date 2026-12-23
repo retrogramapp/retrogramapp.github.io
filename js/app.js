@@ -1,13 +1,30 @@
-import { api, DEMO } from './api.js?v=5';
-import { APP_NAME, TAGLINE } from './config.js?v=5';
+import { api, DEMO } from './api.js?v=7';
+import { APP_NAME, TAGLINE } from './config.js?v=7';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=5';
+} from './filters.js?v=7';
 
 // ---------------------------------------------------------------
-// Helpers & Icons
+// Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
 // ---------------------------------------------------------------
+const nativeBridge = () => window.webkit?.messageHandlers?.retrogram || null;
+function haptic(style = 'light') {
+  try { nativeBridge()?.postMessage({ type: 'haptic', style }); } catch {}
+}
+async function shareLink(title, url) {
+  haptic('light');
+  const nb = nativeBridge();
+  if (nb) {
+    try { nb.postMessage({ type: 'share', title, url }); return; } catch {}
+  }
+  if (navigator.share) {
+    try { await navigator.share({ title, url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(url); toast('Link copied!'); }
+  catch { toast(url); }
+}
+
 const $view = document.getElementById('view');
 const $modal = document.getElementById('modal-root');
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -54,6 +71,12 @@ function richText(text) {
 
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
 const spinner = () => '<div class="spinner" aria-label="Loading"></div>';
+const feedSkeleton = () => [1, 2].map(() => `
+  <div class="skel-card">
+    <div class="skel-head"><div class="skel circle"></div><div class="skel line"></div></div>
+    <div class="skel square"></div>
+  </div>`).join('');
+const gridSkeleton = () => `<div class="skel-grid">${'<div class="skel"></div>'.repeat(9)}</div>`;
 const errorBox = msg => `<div class="empty"><h3>Something went wrong</h3><p>${esc(msg)}</p></div>`;
 
 function toast(msg) {
@@ -150,6 +173,216 @@ function openModalCard(html) {
   $modal.innerHTML = `<div class="modal-card">${html}</div>`;
   $modal.hidden = false;
   return $('.modal-card', $modal);
+}
+
+// Styled Retrogram confirmation sheet (replaces ugly Safari confirm() dialogs)
+function openConfirm({ title, confirmLabel = 'Confirm', danger = true }) {
+  return new Promise(resolve => {
+    $modal.className = 'modal-root';
+    $modal.innerHTML = `
+      <div class="sheet">
+        <div class="sheet-group">
+          ${title ? `<div class="sheet-title">${esc(title)}</div>` : ''}
+          <button type="button" class="sheet-item ${danger ? 'danger' : ''}" id="cf-ok">${esc(confirmLabel)}</button>
+        </div>
+        <div class="sheet-group">
+          <button type="button" class="sheet-item" id="cf-no">Cancel</button>
+        </div>
+      </div>`;
+    $modal.hidden = false;
+    const finish = val => { closeModal(); resolve(val); };
+    $('#cf-ok', $modal).addEventListener('click', () => finish(true));
+    $('#cf-no', $modal).addEventListener('click', () => finish(false));
+    $modal.addEventListener('click', e => { if (e.target === $modal) resolve(false); }, { once: true });
+  });
+}
+
+function openLightbox(src) {
+  const el = document.createElement('div');
+  el.className = 'lightbox';
+  el.innerHTML = `<button class="lightbox-close" aria-label="Close">×</button><img src="${esc(src)}" alt="">`;
+  const rm = () => el.remove();
+  el.addEventListener('click', e => { if (e.target === el || e.target.closest('.lightbox-close')) rm(); });
+  document.body.appendChild(el);
+}
+
+// Shared drag + two-finger pinch-to-zoom binder for any square crop canvas
+function bindPanPinch(wrap, getSource, crop, onUpdate, onEnd, isBlocked = () => false) {
+  const ptrs = new Map();
+  let lastDist = 0, startZoom = 1, drag = null;
+  const dist = () => {
+    const [a, b] = [...ptrs.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  wrap.addEventListener('pointerdown', e => {
+    if (isBlocked(e)) return;
+    const src = getSource();
+    if (!src) return;
+    wrap.setPointerCapture(e.pointerId);
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (ptrs.size === 1) {
+      drag = { x: e.clientX, y: e.clientY };
+      wrap.classList.add('dragging');
+    } else if (ptrs.size === 2) {
+      drag = null;
+      lastDist = dist();
+      startZoom = crop.zoom;
+    }
+  });
+  wrap.addEventListener('pointermove', e => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const src = getSource();
+    if (!src) return;
+    if (ptrs.size === 2 && lastDist > 0) {
+      const factor = dist() / lastDist;
+      crop.zoom = Math.max(1, Math.min(3, startZoom * factor));
+      const r = cropRect(src, crop);
+      crop.x = (r.sx + r.s / 2) / src.width;
+      crop.y = (r.sy + r.s / 2) / src.height;
+      onUpdate();
+      return;
+    }
+    if (drag && ptrs.size === 1) {
+      const { s } = cropRect(src, crop);
+      const scale = s / wrap.clientWidth;
+      crop.x -= ((e.clientX - drag.x) * scale) / src.width;
+      crop.y -= ((e.clientY - drag.y) * scale) / src.height;
+      const r = cropRect(src, crop);
+      crop.x = (r.sx + r.s / 2) / src.width;
+      crop.y = (r.sy + r.s / 2) / src.height;
+      drag = { x: e.clientX, y: e.clientY };
+      onUpdate();
+    }
+  });
+  const end = e => {
+    ptrs.delete(e.pointerId);
+    if (ptrs.size < 2) lastDist = 0;
+    if (ptrs.size === 0) {
+      if (drag || startZoom) { drag = null; wrap.classList.remove('dragging'); onEnd?.(); }
+    }
+  };
+  wrap.addEventListener('pointerup', end);
+  wrap.addEventListener('pointercancel', end);
+}
+
+// Interactive circular Avatar Cropper modal (drag + pinch + zoom slider!)
+async function openAvatarCropper(file, onConfirm) {
+  let src;
+  try { src = await loadImage(file); } catch (e) { return toast(e.message); }
+  const crop = { zoom: 1, x: 0.5, y: 0.5 };
+  const card = openModalCard(`
+    <h3>Move and Scale</h3>
+    <div class="crop-circle-wrap" id="av-wrap">
+      <canvas id="av-cv" width="400" height="400"></canvas>
+      <div class="crop-circle-mask"></div>
+      <div class="crop-circle-ring"></div>
+    </div>
+    <div class="zoom-row" style="border-radius:6px;margin-bottom:12px">
+      <span>Zoom</span>
+      <input type="range" id="av-zoom" min="1" max="3" step="0.01" value="1">
+    </div>
+    <div class="row" style="padding:0">
+      <button type="button" class="btn" id="av-cancel">Cancel</button>
+      <button type="button" class="btn primary" id="av-use">Use Photo</button>
+    </div>`);
+  const cv = $('#av-cv', card);
+  const draw = () => {
+    const c = renderSquare(src, 400, 'normal', crop);
+    cv.getContext('2d').drawImage(c, 0, 0);
+    $('#av-zoom', card).value = crop.zoom;
+  };
+  draw();
+  bindPanPinch($('#av-wrap', card), () => src, crop, draw);
+  $('#av-zoom', card).addEventListener('input', e => { crop.zoom = +e.target.value; draw(); });
+  $('#av-cancel', card).addEventListener('click', closeModal);
+  $('#av-use', card).addEventListener('click', async () => {
+    const out = renderSquare(src, 400, 'normal', crop);
+    const blob = await canvasToBlob(out, 0.9);
+    const previewUrl = out.toDataURL('image/jpeg', 0.9);
+    closeModal();
+    haptic('success');
+    onConfirm(blob, previewUrl);
+  });
+}
+
+// DM Photo Preview + Crop + Caption modal before sending!
+async function openDmPhotoPreview(file, peerName, onSend) {
+  let src;
+  try { src = await loadImage(file); } catch (e) { return toast(e.message); }
+  const crop = { zoom: 1, x: 0.5, y: 0.5 };
+  const card = openModalCard(`
+    <h3>Send photo to @${esc(peerName)}</h3>
+    <div class="crop-circle-wrap" id="dmp-wrap" style="width:270px;height:270px">
+      <canvas id="dmp-cv" width="480" height="480"></canvas>
+    </div>
+    <div class="zoom-row" style="border-radius:6px;margin-bottom:10px">
+      <span>Zoom</span>
+      <input type="range" id="dmp-zoom" min="1" max="3" step="0.01" value="1">
+    </div>
+    <input type="text" id="dmp-cap" maxlength="500" placeholder="Add a message (optional)…" style="width:100%;padding:8px 11px;font-size:16px;border:1px solid var(--input-border);border-radius:6px;background:var(--input-bg);color:var(--text);margin-bottom:12px">
+    <div class="row" style="padding:0">
+      <button type="button" class="btn" id="dmp-cancel">Cancel</button>
+      <button type="button" class="btn primary" id="dmp-send">Send Photo</button>
+    </div>`);
+  const cv = $('#dmp-cv', card);
+  const draw = () => {
+    const c = renderSquare(src, 480, 'normal', crop);
+    cv.getContext('2d').drawImage(c, 0, 0);
+    $('#dmp-zoom', card).value = crop.zoom;
+  };
+  draw();
+  bindPanPinch($('#dmp-wrap', card), () => src, crop, draw);
+  $('#dmp-zoom', card).addEventListener('input', e => { crop.zoom = +e.target.value; draw(); });
+  $('#dmp-cancel', card).addEventListener('click', closeModal);
+  $('#dmp-send', card).addEventListener('click', async e => {
+    const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Sending…';
+    const blob = await canvasToBlob(renderSquare(src, 900, 'normal', crop), 0.88);
+    const caption = $('#dmp-cap', card).value.trim();
+    closeModal();
+    onSend(blob, caption);
+  });
+}
+
+// Live @mention & #hashtag autocomplete popup attached to any input/textarea
+function attachAutocomplete(inputEl, containerEl) {
+  let box = null, timer = 0;
+  const close = () => { if (box) { box.remove(); box = null; } };
+  inputEl.addEventListener('input', () => {
+    clearTimeout(timer);
+    const pos = inputEl.selectionStart || inputEl.value.length;
+    const before = inputEl.value.slice(0, pos);
+    const m = before.match(/(^|\s)([@#])([a-z0-9_.]{1,24})$/i);
+    if (!m) return close();
+    const sigil = m[2], q = m[3];
+    timer = setTimeout(async () => {
+      try {
+        const items = sigil === '@'
+          ? (await api.searchUsers(q)).slice(0, 5).map(u => ({
+              label: '@' + u.username, sub: u.full_name || '', value: '@' + u.username + ' ', av: u,
+            }))
+          : (await api.searchHashtags(q)).slice(0, 5).map(h => ({
+              label: '#' + h.tag, sub: plural(h.count, 'post'), value: '#' + h.tag + ' ',
+            }));
+        if (!items.length) return close();
+        if (!box) { box = document.createElement('div'); box.className = 'ac-box'; containerEl.appendChild(box); }
+        box.innerHTML = items.map((it, i) => `
+          <button type="button" class="ac-item" data-i="${i}">
+            ${it.av ? avatar(it.av, 24) : ''}<b>${esc(it.label)}</b><small>${esc(it.sub)}</small>
+          </button>`).join('');
+        box.onclick = ev => {
+          const b = ev.target.closest('[data-i]');
+          if (!b) return;
+          const pick = items[+b.dataset.i];
+          const startIdx = before.length - (sigil.length + q.length);
+          inputEl.value = inputEl.value.slice(0, startIdx) + pick.value + inputEl.value.slice(pos);
+          close();
+          inputEl.focus();
+        };
+      } catch { close(); }
+    }, 180);
+  });
+  inputEl.addEventListener('blur', () => setTimeout(close, 180));
 }
 
 function openLegalModal() {
@@ -272,8 +505,12 @@ function openEditPostModal(post, articleEl) {
       });
       postCache.set(updated.id, updated);
       closeModal();
+      haptic('success');
       toast('Post updated');
-      if (articleEl) route();
+      if (articleEl) {
+        const isFull = location.hash === `#/p/${updated.id}`;
+        articleEl.outerHTML = postCard(updated, { full: isFull });
+      }
     } catch (err) { toast(err.message); }
   });
 }
@@ -564,6 +801,7 @@ async function toggleLike(article, forceOn = false) {
   if (!p) return;
   if (forceOn && p.liked_by_me) return;
   const on = !p.liked_by_me;
+  haptic(forceOn ? 'medium' : 'light');
   p.liked_by_me = on;
   p.like_count += on ? 1 : -1;
   $('.like', article).classList.toggle('on', on);
@@ -584,6 +822,7 @@ async function toggleBookmark(article) {
   const p = postCache.get(id);
   if (!p) return;
   const on = !p.bookmarked_by_me;
+  haptic('light');
   p.bookmarked_by_me = on;
   $('.save', article).classList.toggle('on', on);
   try {
@@ -679,23 +918,22 @@ $view.addEventListener('click', async e => {
       });
     }
     items.push({ label: 'Send via Direct', onClick: () => openShareDirectModal(p) });
+    if (p.media_type !== 'video') {
+      items.push({ label: 'View Full Size', onClick: () => openLightbox(p.image_url) });
+    }
     items.push({ label: p.bookmarked_by_me ? 'Remove from Saved' : 'Save Post', onClick: () => toggleBookmark(article) });
-    items.push({
-      label: 'Copy Link',
-      onClick: async () => {
-        try { await navigator.clipboard.writeText(link); toast('Link copied!'); }
-        catch { toast(link); }
-      },
-    });
+    items.push({ label: 'Share / Copy Link', onClick: () => shareLink(`${p.user.username} on ${APP_NAME}`, link) });
     if (mine) {
       items.push({
         label: 'Delete Post', danger: true,
         onClick: async () => {
-          if (!confirm('Delete this post? This can’t be undone.')) return;
+          if (!(await openConfirm({ title: 'Delete this post? This can’t be undone.', confirmLabel: 'Delete Post' }))) return;
           try {
             await api.deletePost(p.id);
+            haptic('success');
             toast('Post deleted');
-            go(`/u/${me.username}`);
+            if (location.hash === `#/p/${p.id}`) go(`/u/${me.username}`);
+            else article.remove();
           } catch (err) { toast(err.message); }
         },
       });
@@ -704,7 +942,7 @@ $view.addEventListener('click', async e => {
       items.push({
         label: `Block @${p.user.username}`, danger: true,
         onClick: async () => {
-          if (!confirm(`Block @${p.user.username}? You won’t see each other’s posts.`)) return;
+          if (!(await openConfirm({ title: `Block @${p.user.username}? You won’t see each other’s posts.`, confirmLabel: `Block @${p.user.username}` }))) return;
           try { await api.blockUser(p.user.id); toast(`Blocked @${p.user.username}`); route(); }
           catch (err) { toast(err.message); }
         },
@@ -713,8 +951,22 @@ $view.addEventListener('click', async e => {
     openSheet(`Post by @${p.user.username}`, items);
   }
 
+  if (action === 'like-comment') {
+    const li = btn.closest('li');
+    const cid = li.dataset.id;
+    const on = !btn.classList.contains('on');
+    let cnt = +(btn.dataset.count || 0) + (on ? 1 : -1);
+    btn.classList.toggle('on', on);
+    btn.dataset.count = String(cnt);
+    btn.innerHTML = `${ICON.heartPlain}${cnt > 0 ? `<span>${cnt}</span>` : ''}`;
+    haptic('light');
+    try { await (on ? api.likeComment(cid) : api.unlikeComment(cid)); }
+    catch (err) { toast(err.message); }
+  }
+
   if (action === 'delete-comment') {
     const li = btn.closest('li');
+    if (!(await openConfirm({ title: 'Delete this comment?', confirmLabel: 'Delete' }))) return;
     try { await api.deleteComment(li.dataset.id); li.remove(); toast('Comment deleted'); }
     catch (err) { toast(err.message); }
   }
@@ -789,7 +1041,7 @@ function wireInlineFollows(root) {
     }
     const rb = e.target.closest('[data-remove-follower]');
     if (rb) {
-      if (!confirm('Remove this follower?')) return;
+      if (!(await openConfirm({ title: 'Remove this follower?', confirmLabel: 'Remove' }))) return;
       try {
         await api.removeFollower(rb.dataset.removeFollower);
         rb.closest('.user-row').remove();
@@ -803,13 +1055,14 @@ function wireInlineFollows(root) {
 // Screens: Feed (with Pull-to-Refresh + Load More)
 // ---------------------------------------------------------------
 async function viewFeed(t) {
-  paint(t, spinner());
+  paint(t, feedSkeleton());
   const PAGE = 12;
   let posts = await api.getFeed({ limit: PAGE });
   let hasMore = posts.length === PAGE;
 
   const renderFeed = () => {
     if (!paint(t, `
+      <button class="new-posts-pill" id="new-posts-pill" hidden>↑ New posts</button>
       <div class="ptr-bar" id="ptr-bar"><div class="mini-spin"></div><span>Refreshing feed…</span></div>
       <div id="feed-list">
         ${posts.length ? posts.map(p => postCard(p)).join('') : `
@@ -822,6 +1075,12 @@ async function viewFeed(t) {
       </div>
       ${hasMore ? '<div class="load-more-wrap"><button class="btn" id="load-more">Load older posts</button></div>' : ''}
     `)) return;
+
+    $('#new-posts-pill')?.addEventListener('click', () => {
+      haptic('light');
+      scrollMemory.set('/', 0);
+      route();
+    });
 
     // Pull-to-refresh touch gesture at top of page
     let startY = 0;
@@ -862,6 +1121,19 @@ async function viewFeed(t) {
     });
   };
   renderFeed();
+
+  // Check gently every 30s if friends shared newer posts while on Home
+  const feedPoll = setInterval(async () => {
+    if (t !== current || document.hidden || !posts.length) return;
+    try {
+      const latest = await api.getFeed({ limit: 1 });
+      if (latest[0] && latest[0].id !== posts[0].id && latest[0].created_at > posts[0].created_at) {
+        const pill = $('#new-posts-pill');
+        if (pill) pill.hidden = false;
+      }
+    } catch {}
+  }, 30000);
+  setCleanup(() => clearInterval(feedPoll));
 }
 
 // ---------------------------------------------------------------
@@ -877,12 +1149,15 @@ async function viewPost(t, id) {
     ${postCard(p, { full: true })}
     <section class="comments">
       <ul id="comment-list">${comments.map(c => commentItem(c, me, p)).join('')}</ul>
+      <div id="comment-ac" style="padding:0 12px"></div>
       <form id="comment-form" class="comment-form">
         ${avatar(me, 28)}
         <input id="comment-input" maxlength="500" placeholder="Add a comment…" autocomplete="off" enterkeyhint="send" autocapitalize="sentences" autocorrect="on">
         <button class="link-btn" type="submit">Post</button>
       </form>
     </section>`)) return;
+
+  attachAutocomplete($('#comment-input'), $('#comment-ac'));
 
   $('#comment-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -904,6 +1179,7 @@ async function viewPost(t, id) {
 function commentItem(c, me, post) {
   const canDelete = me && (c.user.id === me.id || post.user.id === me.id);
   const isMine = me && c.user.id === me.id;
+  const lc = c.like_count || 0;
   return `<li data-id="${esc(c.id)}">
     <a href="#/u/${esc(c.user.username)}">${avatar(c.user, 28)}</a>
     <div style="flex:1;min-width:0">
@@ -914,6 +1190,9 @@ function commentItem(c, me, post) {
         ${!isMine ? '<button type="button" data-action="report-comment">Report</button>' : ''}
       </div>
     </div>
+    <button class="comment-like ${c.liked_by_me ? 'on' : ''}" data-action="like-comment" data-count="${lc}" aria-label="Like comment">
+      ${ICON.heartPlain}${lc > 0 ? `<span>${lc}</span>` : ''}
+    </button>
     ${canDelete ? '<button class="x" data-action="delete-comment" aria-label="Delete comment">×</button>' : ''}
   </li>`;
 }
@@ -972,11 +1251,8 @@ async function viewProfile(t, username) {
       openSheet(`@${prof.username}`, [
         { label: 'Send Direct Message', onClick: () => go(`/direct/${prof.id}`) },
         {
-          label: 'Copy Profile Link',
-          onClick: async () => {
-            const url = `${location.origin}${location.pathname}#/u/${prof.username}`;
-            try { await navigator.clipboard.writeText(url); toast('Profile link copied!'); } catch { toast(url); }
-          },
+          label: 'Share Profile',
+          onClick: () => shareLink(`@${prof.username} on ${APP_NAME}`, `${location.origin}${location.pathname}#/u/${prof.username}`),
         },
         { label: 'Report Account', danger: true, onClick: () => openReportModal('user', prof.id, `@${prof.username}`) },
         {
@@ -986,7 +1262,7 @@ async function viewProfile(t, username) {
             try {
               if (prof.is_blocked) { await api.unblockUser(prof.id); toast(`Unblocked @${prof.username}`); }
               else {
-                if (!confirm(`Block @${prof.username}?`)) return;
+                if (!(await openConfirm({ title: `Block @${prof.username}?`, confirmLabel: `Block @${prof.username}` }))) return;
                 await api.blockUser(prof.id); toast(`Blocked @${prof.username}`);
               }
               route();
@@ -1035,10 +1311,11 @@ async function viewProfile(t, username) {
       <div class="view-tabs" id="prof-tabs">
         <button type="button" data-tab="grid" class="on">${ICON.grid}<span>Grid</span></button>
         <button type="button" data-tab="feed">${ICON.list}<span>Feed</span></button>
+        <button type="button" data-tab="places">${ICON.pin}<span>Places</span></button>
         <button type="button" data-tab="tagged">${ICON.tagged}<span>Tagged</span></button>
         ${mine ? `<button type="button" data-tab="saved">${ICON.saved}<span>Saved</span></button>` : ''}
       </div>
-      <div id="prof-content">${spinner()}</div>
+      <div id="prof-content">${gridSkeleton()}</div>
     ` : `
       <div class="private-box">
         ${ICON.lock}
@@ -1095,6 +1372,16 @@ async function viewProfile(t, username) {
         const posts = await api.getUserPosts(prof.id, { full: true, limit: 30 });
         if (activeTab !== tab || t !== current) return;
         content.innerHTML = posts.length ? posts.map(p => postCard(p)).join('') : '<div class="empty small"><p>No posts yet.</p></div>';
+      } else if (tab === 'places') {
+        const places = await api.getUserPlaces(prof.id);
+        if (activeTab !== tab || t !== current) return;
+        content.innerHTML = places.length
+          ? `<div class="list">${places.map(pl => `
+              <a class="place-row" href="#/loc/${encodeURIComponent(pl.location)}">
+                <img src="${esc(pl.thumb)}" alt="">
+                <span><b>${esc(pl.location)}</b><small>${plural(pl.count, 'photo')}</small></span>
+              </a>`).join('')}</div>`
+          : '<div class="empty small"><p>No geotagged photos yet.</p></div>';
       } else if (tab === 'tagged') {
         const posts = await api.getTaggedPosts(prof.id);
         if (activeTab !== tab || t !== current) return;
@@ -1292,22 +1579,26 @@ async function viewDirectThread(t, otherUserId) {
         <img src="${esc(m.shared_post.image_url)}" alt="">
         <span><b>@${esc(m.shared_post.user?.username || '')}</b> ${esc(m.shared_post.caption || 'View post')}</span>
       </a>` : '';
-    const photo = m.image_url ? `<img class="dm-photo" src="${esc(m.image_url)}" alt="Photo">` : '';
-    return `<div class="dm-bubble ${mine ? 'me' : 'them'}" data-mid="${esc(m.id)}">
+    const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" src="${esc(m.image_url)}" alt="Photo">` : '';
+    const heart = m.liked_by_recipient ? '<span class="dm-heart">♥</span>' : '';
+    return `<div class="dm-bubble ${mine ? 'me' : 'them'} ${m.liked_by_recipient ? 'has-heart' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
       ${shared}${photo}
-      ${m.body ? `<div>${esc(m.body)}</div>` : ''}
+      ${m.body ? `<div class="dm-txt">${esc(m.body)}</div>` : ''}
       <div class="dm-time">${timeAgo(m.created_at)}</div>
+      ${heart}
     </div>`;
   };
 
+  let peerTyping = false;
   const renderSeen = list => {
     const last = list[list.length - 1];
     return (last && last.sender_id === me.id && last.read_at) ? '<div class="dm-seen">Seen</div>' : '';
   };
 
-  const renderAllMsgs = list => list.length
+  const renderAllMsgs = list => (list.length
     ? list.map(renderMsg).join('') + renderSeen(list)
-    : `<div class="empty small"><p>Say hi to <b>@${esc(peer.username)}</b>!</p></div>`;
+    : `<div class="empty small"><p>Say hi to <b>@${esc(peer.username)}</b>!</p></div>`)
+    + (peerTyping ? `<div class="dm-typing">@${esc(peer.username)} is typing…</div>` : '');
 
   if (!paint(t, `
     <div class="dm-thread" id="dm-thread">
@@ -1360,7 +1651,9 @@ async function viewDirectThread(t, otherUserId) {
       const newLastId = fresh.messages[fresh.messages.length - 1]?.id;
       const oldSeen = !!messages[messages.length - 1]?.read_at;
       const newSeen = !!fresh.messages[fresh.messages.length - 1]?.read_at;
-      if (fresh.messages.length !== messages.length || oldLastId !== newLastId || oldSeen !== newSeen) {
+      const oldHearts = messages.map(x => x.liked_by_recipient ? 1 : 0).join('');
+      const newHearts = fresh.messages.map(x => x.liked_by_recipient ? 1 : 0).join('');
+      if (fresh.messages.length !== messages.length || oldLastId !== newLastId || oldSeen !== newSeen || oldHearts !== newHearts) {
         const nearBottom = (msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight) < 120;
         messages = fresh.messages;
         msgsEl.innerHTML = renderAllMsgs(messages);
@@ -1370,6 +1663,90 @@ async function viewDirectThread(t, otherUserId) {
     } catch {}
     syncing = false;
   };
+
+  // Live typing indicator via Supabase Realtime Broadcast (zero DB writes!)
+  let typingHideTimer = 0;
+  const typingHub = api.subscribeDirectTyping(otherUserId, () => {
+    if (t !== current) return;
+    if (!peerTyping) {
+      peerTyping = true;
+      msgsEl.innerHTML = renderAllMsgs(messages);
+      scrollEnd(true);
+    }
+    clearTimeout(typingHideTimer);
+    typingHideTimer = setTimeout(() => {
+      if (t !== current) return;
+      peerTyping = false;
+      msgsEl.innerHTML = renderAllMsgs(messages);
+    }, 3200);
+  });
+  inp.addEventListener('input', () => { if (inp.value.trim()) typingHub.sendTyping(); });
+
+  // Double-tap incoming bubble to heart, single-tap photo to Lightbox, tap bubble for Copy / Unsend
+  let dmTap = { id: null, t: 0, timer: 0 };
+  msgsEl.addEventListener('click', e => {
+    const zoomImg = e.target.closest('img[data-zoom]');
+    if (zoomImg) { e.preventDefault(); openLightbox(zoomImg.dataset.zoom); return; }
+    if (e.target.closest('a')) return;
+    const bub = e.target.closest('.dm-bubble');
+    if (!bub) return;
+    const mid = bub.dataset.mid;
+    const msg = messages.find(x => x.id === mid);
+    if (!msg) return;
+    const isMine = bub.dataset.mine === '1';
+    const now = Date.now();
+    if (!isMine && dmTap.id === mid && now - dmTap.t < 320) {
+      clearTimeout(dmTap.timer);
+      dmTap = { id: null, t: 0, timer: 0 };
+      const next = !msg.liked_by_recipient;
+      msg.liked_by_recipient = next;
+      haptic('medium');
+      msgsEl.innerHTML = renderAllMsgs(messages);
+      api.toggleDirectHeart(mid, next).catch(err => toast(err.message));
+      return;
+    }
+    clearTimeout(dmTap.timer);
+    dmTap = {
+      id: mid, t: now,
+      timer: setTimeout(() => {
+        const actions = [];
+        if (!isMine) {
+          actions.push({
+            label: msg.liked_by_recipient ? 'Remove Heart' : 'Heart Message ♥',
+            onClick: async () => {
+              msg.liked_by_recipient = !msg.liked_by_recipient;
+              haptic('light');
+              msgsEl.innerHTML = renderAllMsgs(messages);
+              try { await api.toggleDirectHeart(mid, msg.liked_by_recipient); } catch (err) { toast(err.message); }
+            },
+          });
+        }
+        if (msg.body) {
+          actions.push({
+            label: 'Copy Text',
+            onClick: async () => {
+              try { await navigator.clipboard.writeText(msg.body); toast('Copied!'); } catch {}
+            },
+          });
+        }
+        if (isMine) {
+          actions.push({
+            label: 'Unsend Message', danger: true,
+            onClick: async () => {
+              if (!(await openConfirm({ title: 'Unsend this message for everyone?', confirmLabel: 'Unsend' }))) return;
+              try {
+                await api.deleteDirectMessage(mid);
+                messages = messages.filter(x => x.id !== mid);
+                msgsEl.innerHTML = renderAllMsgs(messages);
+                toast('Message unsent');
+              } catch (err) { toast(err.message); }
+            },
+          });
+        }
+        if (actions.length) openSheet('Message', actions);
+      }, 260),
+    };
+  });
 
   const unsub = api.subscribeDirect(payload => {
     const row = payload?.new || payload?.old;
@@ -1385,6 +1762,8 @@ async function viewDirectThread(t, otherUserId) {
 
   setCleanup(() => {
     unsub();
+    typingHub.unsubscribe();
+    clearTimeout(typingHideTimer);
     clearInterval(poll);
     document.removeEventListener('visibilitychange', onVis);
     window.visualViewport?.removeEventListener('resize', syncViewport);
@@ -1399,6 +1778,7 @@ async function viewDirectThread(t, otherUserId) {
     if (!body) return;
     sending = true;
     inp.value = '';
+    haptic('light');
     try {
       const m = await api.sendDirectMessage({ recipientId: otherUserId, body });
       messages.push(m);
@@ -1412,18 +1792,19 @@ async function viewDirectThread(t, otherUserId) {
     inp.focus({ preventScroll: true });
   });
 
-  $('#dm-photo').addEventListener('change', async e => {
+  $('#dm-photo').addEventListener('change', e => {
     const f = e.target.files[0];
-    if (!f) return;
-    try {
-      const c = renderSquare(await loadImage(f), 800, 'normal');
-      const blob = await canvasToBlob(c, 0.85);
-      const m = await api.sendDirectMessage({ recipientId: otherUserId, imageBlob: blob });
-      messages.push(m);
-      msgsEl.innerHTML = renderAllMsgs(messages);
-      scrollEnd(true);
-    } catch (err) { toast(err.message); }
     e.target.value = '';
+    if (!f) return;
+    openDmPhotoPreview(f, peer.username, async (blob, caption) => {
+      try {
+        const m = await api.sendDirectMessage({ recipientId: otherUserId, body: caption, imageBlob: blob });
+        haptic('success');
+        messages.push(m);
+        msgsEl.innerHTML = renderAllMsgs(messages);
+        scrollEnd(true);
+      } catch (err) { toast(err.message); }
+    });
   });
 }
 
@@ -1431,8 +1812,18 @@ async function viewDirectThread(t, otherUserId) {
 // Explore (People / Tags / Places Search + Suggested Users + Grid)
 // ---------------------------------------------------------------
 async function viewExplore(t) {
-  paint(t, spinner());
+  paint(t, gridSkeleton());
   const PAGE = 24;
+  const REC_KEY = 'retrogram-recent-searches';
+  const getRecents = () => { try { return JSON.parse(localStorage.getItem(REC_KEY) || '[]'); } catch { return []; } };
+  const saveRecent = q => {
+    if (!q || q.length < 2) return;
+    try {
+      const next = [q, ...getRecents().filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 8);
+      localStorage.setItem(REC_KEY, JSON.stringify(next));
+    } catch {}
+  };
+
   const [posts, suggested, topTags] = await Promise.all([
     api.getExplore({ limit: PAGE }),
     api.getSuggestedUsers(8).catch(() => []),
@@ -1441,8 +1832,20 @@ async function viewExplore(t) {
   let searchMode = 'people';
   let hasMore = posts.length === PAGE;
 
+  const renderRecents = () => {
+    const list = getRecents();
+    if (!list.length) return '';
+    return `<div class="recent-bar" id="recent-bar">
+      <div class="recent-head"><span>Recent Searches</span><button type="button" class="link-btn" id="clear-recents" style="font-size:11px">Clear</button></div>
+      <div class="recent-chips">${list.map(q => `<button type="button" class="recent-chip" data-rq="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+    </div>`;
+  };
+
   if (!paint(t, `
-    <div class="search"><input id="search" type="search" placeholder="Search people, #tags, or places…" autocomplete="off"></div>
+    <div class="search search-wrap">
+      <input id="search" type="search" placeholder="Search people, #tags, or places…" autocomplete="off">
+      <button type="button" class="search-clear" id="search-clear" hidden aria-label="Clear search">×</button>
+    </div>
     <div class="sub-tabs" id="search-tabs" hidden>
       <div class="segmented">
         <button type="button" data-mode="people" aria-pressed="true">People</button>
@@ -1452,6 +1855,7 @@ async function viewExplore(t) {
     </div>
     <div id="results" class="list" hidden></div>
     <div id="explore-browse">
+      ${renderRecents()}
       ${suggested.length ? `
         <h2 class="page-title">Suggested for You</h2>
         <div class="suggest-strip" id="suggest-strip">${suggested.map(u => `
@@ -1471,10 +1875,23 @@ async function viewExplore(t) {
 
   if ($('#suggest-strip')) wireInlineFollows($('#suggest-strip'));
 
-  const input = $('#search'), tabs = $('#search-tabs'), results = $('#results'), browse = $('#explore-browse');
+  const input = $('#search'), clearBtn = $('#search-clear'), tabs = $('#search-tabs'), results = $('#results'), browse = $('#explore-browse');
+  $('#clear-recents')?.addEventListener('click', () => { localStorage.removeItem(REC_KEY); $('#recent-bar')?.remove(); });
+  $('#recent-bar')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-rq]');
+    if (!b) return;
+    input.value = b.dataset.rq;
+    clearBtn.hidden = false;
+    runSearch();
+  });
+  clearBtn.addEventListener('click', () => {
+    input.value = ''; clearBtn.hidden = true; tabs.hidden = true; results.hidden = true; browse.hidden = false; input.focus();
+  });
   const runSearch = async () => {
     const q = input.value.trim();
+    clearBtn.hidden = !q;
     if (!q) { tabs.hidden = true; results.hidden = true; browse.hidden = false; return; }
+    saveRecent(q);
     tabs.hidden = false; results.hidden = false; browse.hidden = true;
     results.innerHTML = spinner();
     if (searchMode === 'people') {
@@ -1550,6 +1967,7 @@ const ADJUST_TOOLS = [
   { key: 'vignette',   label: 'Vignette',   min: 0,   max: 100, def: 0, icon: ICON.frame },
   { key: 'fade',       label: 'Fade',       min: 0,   max: 100, def: 0, icon: ICON.sliders },
   { key: 'sharpen',    label: 'Sharpen',    min: 0,   max: 100, def: 0, icon: ICON.sliders },
+  { key: 'grain',      label: 'Film Grain', min: 0,   max: 100, def: 0, icon: ICON.frame },
 ];
 
 async function viewNew(t) {
@@ -1565,23 +1983,29 @@ async function viewNew(t) {
 
   paint(t, `
     <div class="new-post">
-      <label class="picker" id="picker">
+      <div class="picker" id="picker">
         <input type="file" id="file" accept="image/*,video/*" hidden>
+        <input type="file" id="cam-file" accept="image/*" capture="environment" hidden>
         <div class="empty-icon">${ICON.camera}</div>
-        <b>Choose a photo or 15s video</b>
-        <span class="muted">16 retro filters, full creative tools, tilt-shift, tags & locations.</span>
+        <b>Share a photo or 15s video</b>
+        <span class="muted">16 retro filters, pinch to crop, tilt-shift, grain & tags.</span>
+        <div style="display:flex;gap:10px;margin-top:8px">
+          <button type="button" class="btn primary" id="pick-lib">Photo / Video Library</button>
+          <button type="button" class="btn" id="pick-cam">Take Photo</button>
+        </div>
         <div class="picker-pills">
           <span class="picker-pill">Square Photos</span>
           <span class="picker-pill">15s Video</span>
           <span class="picker-pill">16 Filters</span>
         </div>
-      </label>
+      </div>
 
       <div id="editor" hidden>
         <div class="crop-wrap" id="crop-wrap">
           <canvas id="preview" width="600" height="600"></canvas>
           <video id="vid-preview" playsinline loop muted hidden></video>
           <div class="crop-grid"></div>
+          <div class="ba-badge" id="ba-badge" hidden>Original</div>
           <div class="tag-layer" id="edit-tag-layer"></div>
         </div>
         <div class="tag-hint" id="tag-hint" hidden>Tap anywhere on the photo to tag someone (tap × to remove)</div>
@@ -1644,8 +2068,10 @@ async function viewNew(t) {
             <button type="button" data-loc="Ybor City, Tampa">Ybor City</button>
           </div>
           <textarea id="caption" maxlength="2200" placeholder="Write a caption… add #hashtags or @mentions"></textarea>
+          <div id="cap-ac"></div>
         </div>
 
+        <div class="upload-bar" id="upload-bar" hidden><i></i></div>
         <div class="row">
           <button class="btn" id="change">Change media</button>
           <button class="btn primary" id="share">Share</button>
@@ -1654,17 +2080,26 @@ async function viewNew(t) {
     </div>`);
 
   const fileInput = $('#file');
+  const camInput = $('#cam-file');
   const preview = $('#preview');
   const vidPreview = $('#vid-preview');
   const wrap = $('#crop-wrap');
-  let raf = 0;
+  let raf = 0, showingOriginal = false;
+
+  $('#pick-lib').addEventListener('click', () => fileInput.click());
+  $('#pick-cam').addEventListener('click', () => camInput.click());
+  attachAutocomplete($('#caption'), $('#cap-ac'));
 
   const draw = () => {
     if (mediaKind !== 'image' || !source) return;
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(() => {
-      const c = renderSquare(source, 600, filter, crop, edits);
+      const c = showingOriginal
+        ? renderSquare(source, 600, 'normal', crop, { ...defaultEdits(), rotate: edits.rotate, straighten: edits.straighten })
+        : renderSquare(source, 600, filter, crop, edits);
       preview.getContext('2d').drawImage(c, 0, 0);
+      $('#zoom').value = crop.zoom;
+      $('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
     });
   };
 
@@ -1715,8 +2150,7 @@ async function viewNew(t) {
       <button type="button" class="btn sm ${key === filter ? 'primary' : ''}" data-vfilter="${key}" style="flex:none">${f.label}</button>`).join('');
   };
 
-  fileInput.addEventListener('change', async () => {
-    const file = fileInput.files[0];
+  const handlePickedFile = async file => {
     if (!file) return;
     filter = 'normal';
     edits = defaultEdits();
@@ -1773,13 +2207,22 @@ async function viewNew(t) {
     draw();
     buildFilterStrip();
     buildAdjustTray();
-  });
+  };
+  fileInput.addEventListener('change', () => handlePickedFile(fileInput.files[0]));
+  camInput.addEventListener('change', () => handlePickedFile(camInput.files[0]));
 
-  // Drag to pan OR tap to tag people
-  let drag = null;
+  // Pinch-to-zoom, drag-to-pan, tap-to-tag, AND press-and-hold (380ms) Before/After peek!
+  let holdTimer = 0, holdOrigin = null;
+  const cancelHold = () => {
+    clearTimeout(holdTimer);
+    if (showingOriginal) {
+      showingOriginal = false;
+      $('#ba-badge').hidden = true;
+      draw();
+    }
+  };
   wrap.addEventListener('pointerdown', e => {
-    if (e.target.closest('[data-rm-tag]')) return;
-    if (mediaKind !== 'image' || !source) return;
+    if (e.target.closest('[data-rm-tag]') || mediaKind !== 'image' || !source) return;
     if (tagMode) {
       const rect = wrap.getBoundingClientRect();
       const x = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
@@ -1791,30 +2234,28 @@ async function viewNew(t) {
       });
       return;
     }
-    drag = { x: e.clientX, y: e.clientY };
-    wrap.setPointerCapture(e.pointerId);
-    wrap.classList.add('dragging');
+    holdOrigin = { x: e.clientX, y: e.clientY };
+    holdTimer = setTimeout(() => {
+      showingOriginal = true;
+      $('#ba-badge').hidden = false;
+      haptic('light');
+      draw();
+    }, 380);
   });
   wrap.addEventListener('pointermove', e => {
-    if (!drag) return;
-    const { s } = cropRect(source, crop);
-    const scale = s / wrap.clientWidth;
-    crop.x -= ((e.clientX - drag.x) * scale) / source.width;
-    crop.y -= ((e.clientY - drag.y) * scale) / source.height;
-    const r = cropRect(source, crop);
-    crop.x = (r.sx + r.s / 2) / source.width;
-    crop.y = (r.sy + r.s / 2) / source.height;
-    drag = { x: e.clientX, y: e.clientY };
-    draw();
+    if (holdOrigin && Math.hypot(e.clientX - holdOrigin.x, e.clientY - holdOrigin.y) > 8) clearTimeout(holdTimer);
   });
-  const endDrag = () => {
-    if (!drag) return;
-    drag = null;
-    wrap.classList.remove('dragging');
-    buildFilterStrip();
-  };
-  wrap.addEventListener('pointerup', endDrag);
-  wrap.addEventListener('pointercancel', endDrag);
+  wrap.addEventListener('pointerup', cancelHold);
+  wrap.addEventListener('pointercancel', cancelHold);
+
+  bindPanPinch(
+    wrap,
+    () => (mediaKind === 'image' ? source : null),
+    crop,
+    () => { clearTimeout(holdTimer); draw(); },
+    () => { if (mediaKind === 'image' && source) buildFilterStrip(); },
+    e => tagMode || !!e.target.closest('[data-rm-tag]')
+  );
 
   $('#edit-tag-layer').addEventListener('click', e => {
     const rm = e.target.closest('[data-rm-tag]');
@@ -1928,6 +2369,7 @@ async function viewNew(t) {
   $('#share').addEventListener('click', async e => {
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = 'Sharing…';
+    $('#upload-bar').hidden = false;
     try {
       let blob;
       if (mediaKind === 'video') {
@@ -1946,10 +2388,12 @@ async function viewNew(t) {
         filter,
         tags: mediaKind === 'image' ? tags : [],
       });
+      haptic('success');
       toast('Shared!');
       go(`/p/${id}`);
     } catch (err) {
       toast(err.message);
+      $('#upload-bar').hidden = true;
       btn.disabled = false; btn.textContent = 'Share';
     }
   });
@@ -1960,15 +2404,18 @@ async function viewNew(t) {
 // ---------------------------------------------------------------
 async function viewEdit(t) {
   const me = api.currentUser();
-  let avatarBlob = null;
+  let avatarBlob = null, removeAvatar = false;
   const blocked = await api.getBlockedUsers().catch(() => []);
   if (!paint(t, `
     <form class="card form" id="edit-form">
       <div class="avatar-edit">
         <span id="avatar-preview">${avatar(me, 86)}</span>
-        <label class="link-btn">Change profile photo<input type="file" id="avatar-file" accept="image/*" hidden></label>
+        <div style="display:flex;gap:14px;align-items:center">
+          <label class="link-btn">Change profile photo<input type="file" id="avatar-file" accept="image/*" hidden></label>
+          ${me.avatar_url ? '<button type="button" class="link-btn" id="remove-avatar" style="color:var(--like)">Remove</button>' : ''}
+        </div>
       </div>
-      <label>Username<input value="${esc(me.username)}" disabled></label>
+      <label>Username<input id="edit-username" maxlength="30" autocapitalize="none" spellcheck="false" value="${esc(me.username)}"><small id="u-status" style="font-weight:normal"></small></label>
       <label>Name<input id="full-name" maxlength="60" value="${esc(me.full_name || '')}"></label>
       <label>Website<input id="website" maxlength="120" placeholder="https://example.com" value="${esc(me.website || '')}"></label>
       <label>Bio<textarea id="bio" maxlength="150" rows="3">${esc(me.bio || '')}</textarea></label>
@@ -1987,6 +2434,10 @@ async function viewEdit(t) {
         </div>
       </div>
     </div>
+    <form class="card form" id="pw-form">
+      <label>Change Password<input id="new-pw" type="password" minlength="6" placeholder="New password (6+ characters)" autocomplete="new-password"></label>
+      <button class="btn wide" type="submit">Update Password</button>
+    </form>
     ${blocked.length ? `
       <div class="card">
         <h2 class="page-title">Blocked Accounts</h2>
@@ -2002,12 +2453,37 @@ async function viewEdit(t) {
       ${DEMO ? '<button class="btn wide danger" id="reset-demo">Reset demo data</button>' : ''}
     </div>`)) return;
 
-  $('#avatar-file').addEventListener('change', async e => {
+  $('#avatar-file').addEventListener('change', e => {
     const f = e.target.files[0];
+    e.target.value = '';
     if (!f) return;
-    const c = renderSquare(await loadImage(f), 320, 'normal');
-    avatarBlob = await canvasToBlob(c, 0.9);
-    $('#avatar-preview').innerHTML = `<img class="avatar" width="86" height="86" src="${c.toDataURL('image/jpeg')}" alt="">`;
+    openAvatarCropper(f, (blob, previewUrl) => {
+      avatarBlob = blob;
+      removeAvatar = false;
+      $('#avatar-preview').innerHTML = `<img class="avatar" width="86" height="86" src="${previewUrl}" alt="">`;
+    });
+  });
+
+  $('#remove-avatar')?.addEventListener('click', () => {
+    avatarBlob = null; removeAvatar = true;
+    $('#avatar-preview').innerHTML = `<img class="avatar" width="86" height="86" src="${DEFAULT_AVATAR}" alt="">`;
+    toast('Photo will be removed when you save');
+  });
+
+  const uInp = $('#edit-username'), uStat = $('#u-status');
+  let uTimer = 0;
+  uInp.addEventListener('input', () => {
+    uInp.value = uInp.value.toLowerCase().replace(/[^a-z0-9_.]/g, '');
+    clearTimeout(uTimer);
+    const val = uInp.value;
+    if (val === me.username) { uStat.textContent = ''; return; }
+    if (!/^[a-z0-9_.]{3,30}$/.test(val)) { uStat.textContent = '3–30 letters, numbers, . or _'; uStat.style.color = 'var(--like)'; return; }
+    uTimer = setTimeout(async () => {
+      const ok = await api.usernameAvailable(val);
+      if (uInp.value !== val) return;
+      uStat.textContent = ok ? '✓ Username available' : 'Username is already taken';
+      uStat.style.color = ok ? '#5a942c' : 'var(--like)';
+    }, 300);
   });
 
   $('#edit-form').addEventListener('submit', async e => {
@@ -2015,16 +2491,31 @@ async function viewEdit(t) {
     const btn = $('button[type=submit]', e.target);
     btn.disabled = true;
     try {
-      await api.updateProfile({
+      const updated = await api.updateProfile({
+        username: uInp.value.trim(),
         fullName: $('#full-name').value.trim(),
         website: $('#website').value.trim(),
         bio: $('#bio').value.trim(),
         isPrivate: $('#is-private').checked,
         avatarBlob,
+        removeAvatar,
       });
+      haptic('success');
       toast('Profile saved');
-      go(`/u/${me.username}`);
+      go(`/u/${updated.username}`);
     } catch (err) { toast(err.message); btn.disabled = false; }
+  });
+
+  $('#pw-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const pw = $('#new-pw').value;
+    if (pw.length < 6) return toast('Password must be at least 6 characters.');
+    try {
+      await api.updatePassword(pw);
+      $('#new-pw').value = '';
+      haptic('success');
+      toast('Password updated!');
+    } catch (err) { toast(err.message); }
   });
 
   const markTheme = () => document.querySelectorAll('#appearance button').forEach(b =>
@@ -2033,6 +2524,7 @@ async function viewEdit(t) {
   $('#appearance').addEventListener('click', e => {
     const b = e.target.closest('button[data-theme]');
     if (!b) return;
+    haptic('light');
     setTheme(b.dataset.theme);
     markTheme();
   });
@@ -2047,8 +2539,8 @@ async function viewEdit(t) {
 
   $('#open-legal').addEventListener('click', openLegalModal);
   $('#logout').addEventListener('click', async () => { await api.signOut(); go('/login'); });
-  $('#reset-demo')?.addEventListener('click', () => {
-    if (!confirm('Erase all demo accounts and posts in this browser?')) return;
+  $('#reset-demo')?.addEventListener('click', async () => {
+    if (!(await openConfirm({ title: 'Erase all demo accounts and posts in this browser?', confirmLabel: 'Reset Demo' }))) return;
     localStorage.removeItem('retrogram-demo-v2');
     location.hash = '';
     location.reload();
@@ -2078,8 +2570,18 @@ async function viewLogin(t) {
       <button class="btn primary auth-btn" type="submit">Log In</button>
       <p class="err" id="err"></p>
     </form>
+    <p class="switch"><button type="button" class="link-btn" id="forgot-pw" style="color:var(--auth-text);font-size:13px">Forgot password?</button></p>
     <p class="switch">Don’t have an account? <a href="#/signup">Sign up</a></p>
     ${DEMO ? '<p class="hint">Demo: try <b>sunny.days@demo.local</b> / <b>demo</b></p>' : ''}`));
+
+  $('#forgot-pw').addEventListener('click', async () => {
+    const email = $('#email').value.trim();
+    if (!email) return toast('Enter your email above first, then tap Forgot password.');
+    try {
+      await api.resetPassword(email);
+      toast('Password reset link sent to your email!');
+    } catch (err) { toast(err.message); }
+  });
 
   $('#login').addEventListener('submit', async e => {
     e.preventDefault();
@@ -2168,6 +2670,11 @@ async function viewSignup(t) {
     }
   });
   $('#tab-activity').addEventListener('click', () => { $('#activity-pill').hidden = true; });
+  document.querySelectorAll('.tabbar a').forEach(a => a.addEventListener('click', () => haptic('light')));
+  const syncOnline = () => { const ob = $('#offline-banner'); if (ob) ob.hidden = navigator.onLine !== false; };
+  window.addEventListener('online', syncOnline);
+  window.addEventListener('offline', syncOnline);
+  syncOnline();
   if (DEMO) $('#demo-banner').hidden = false;
 
   $view.innerHTML = spinner();

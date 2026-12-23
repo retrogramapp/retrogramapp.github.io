@@ -163,6 +163,19 @@ export const api = {
     me = null;
   },
 
+  async resetPassword(email) {
+    const { error } = await sb.auth.resetPasswordForEmail(email, {
+      redirectTo: location.origin + location.pathname + '#/edit',
+    });
+    if (error) throw new Error(friendly(error.message));
+  },
+
+  async updatePassword(newPassword) {
+    requireMe();
+    const { error } = await sb.auth.updateUser({ password: newPassword });
+    if (error) throw new Error(friendly(error.message));
+  },
+
   async getProfile(username) {
     const p = chk(await sb.from('profiles').select('*').eq('username', username.toLowerCase()).maybeSingle());
     if (!p) return null;
@@ -196,7 +209,7 @@ export const api = {
     };
   },
 
-  async updateProfile({ fullName, bio, website, isPrivate, avatarBlob }) {
+  async updateProfile({ username, fullName, bio, website, isPrivate, avatarBlob, removeAvatar = false }) {
     requireMe();
     const patch = {
       full_name: fullName || null,
@@ -204,7 +217,17 @@ export const api = {
       website: website || null,
       is_private: !!isPrivate,
     };
-    if (avatarBlob) {
+    if (username !== undefined) {
+      const cleanU = username.toLowerCase().trim();
+      if (cleanU && cleanU !== me.username) {
+        if (!/^[a-z0-9_.]{3,30}$/.test(cleanU)) throw new Error('Usernames must be 3–30 letters, numbers, periods, or underscores.');
+        if (!(await this.usernameAvailable(cleanU))) throw new Error('That username is taken.');
+        patch.username = cleanU;
+      }
+    }
+    if (removeAvatar) {
+      patch.avatar_url = null;
+    } else if (avatarBlob) {
       const { url } = await uploadMedia(avatarBlob, `avatar-${Date.now()}.jpg`, 'image/jpeg');
       patch.avatar_url = url;
     }
@@ -341,6 +364,20 @@ export const api = {
     if (before) q = q.lt('created_at', before);
     const rows = chk(await q);
     return full ? decorate(rows) : rows;
+  },
+
+  async getUserPlaces(userId) {
+    const rows = chk(await sb.from('posts')
+      .select('id, image_url, location, location_lower, created_at')
+      .eq('user_id', userId).not('location', 'is', null)
+      .order('created_at', { ascending: false }).limit(120));
+    const map = new Map();
+    for (const r of rows) {
+      const k = r.location_lower || r.location.toLowerCase();
+      if (!map.has(k)) map.set(k, { location: r.location, count: 1, thumb: r.image_url });
+      else map.get(k).count++;
+    }
+    return [...map.values()];
   },
 
   async getTaggedPosts(userId) {
@@ -488,16 +525,39 @@ export const api = {
   },
 
   async getComments(postId) {
-    return chk(await sb.from('comments')
-      .select(`id, body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS})`)
+    const rows = chk(await sb.from('comments')
+      .select(`id, body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS}), comment_likes(count)`)
       .eq('post_id', postId).order('created_at', { ascending: true }));
+    let liked = new Set();
+    if (me && rows.length) {
+      const cl = chk(await sb.from('comment_likes').select('comment_id')
+        .eq('user_id', me.id).in('comment_id', rows.map(r => r.id)));
+      liked = new Set(cl.map(r => r.comment_id));
+    }
+    return rows.map(r => ({
+      id: r.id, body: r.body, created_at: r.created_at, user: r.user,
+      like_count: r.comment_likes?.[0]?.count ?? 0,
+      liked_by_me: liked.has(r.id),
+    }));
   },
 
   async addComment(postId, body) {
     requireMe();
-    return chk(await sb.from('comments')
+    const r = chk(await sb.from('comments')
       .insert({ post_id: postId, user_id: me.id, body })
       .select(`id, body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS})`).single());
+    return { ...r, like_count: 0, liked_by_me: false };
+  },
+
+  async likeComment(commentId) {
+    requireMe();
+    const { error } = await sb.from('comment_likes').insert({ user_id: me.id, comment_id: commentId });
+    if (error && error.code !== '23505') throw new Error(friendly(error.message));
+  },
+
+  async unlikeComment(commentId) {
+    requireMe();
+    chk(await sb.from('comment_likes').delete().eq('user_id', me.id).eq('comment_id', commentId));
   },
 
   async deleteComment(id) {
@@ -636,7 +696,7 @@ export const api = {
     const [peerRes, msgsRes] = await Promise.all([
       sb.from('profiles').select(USER_COLS).eq('id', otherUserId).maybeSingle(),
       sb.from('direct_messages')
-        .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, read_at, created_at,
+        .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, read_at, liked_by_recipient, created_at,
                  shared_post:posts!direct_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .or(`and(sender_id.eq.${me.id},recipient_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},recipient_id.eq.${me.id})`)
         .order('created_at', { ascending: true }).limit(150),
@@ -673,6 +733,36 @@ export const api = {
     return () => { try { sb.removeChannel(ch); } catch {} };
   },
 
+  async deleteDirectMessage(id) {
+    requireMe();
+    chk(await sb.from('direct_messages').delete().eq('id', id).eq('sender_id', me.id));
+  },
+
+  async toggleDirectHeart(id, liked) {
+    requireMe();
+    chk(await sb.from('direct_messages').update({ liked_by_recipient: !!liked }).eq('id', id).eq('recipient_id', me.id));
+  },
+
+  subscribeDirectTyping(otherUserId, onTyping) {
+    if (!me) return { sendTyping() {}, unsubscribe() {} };
+    const room = [me.id, otherUserId].sort().join(':');
+    const ch = sb.channel(`typing:${room}`, { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'typing' }, ({ payload }) => {
+        if (payload?.from === otherUserId) onTyping();
+      })
+      .subscribe();
+    let lastSent = 0;
+    return {
+      sendTyping() {
+        const now = Date.now();
+        if (now - lastSent < 1800) return;
+        lastSent = now;
+        ch.send({ type: 'broadcast', event: 'typing', payload: { from: me.id } });
+      },
+      unsubscribe() { try { sb.removeChannel(ch); } catch {} },
+    };
+  },
+
   async sendDirectMessage({ recipientId, body = '', imageBlob = null, sharedPostId = null }) {
     requireMe();
     let imageUrl = null, imagePath = null;
@@ -689,7 +779,7 @@ export const api = {
         image_path: imagePath,
         shared_post_id: sharedPostId || null,
       })
-      .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, read_at, created_at,
+      .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, read_at, liked_by_recipient, created_at,
                shared_post:posts!direct_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
       .single());
   },

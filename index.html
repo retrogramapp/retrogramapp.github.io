@@ -14,12 +14,22 @@
         var tc = document.getElementById('theme-color-meta');
         if (tc) tc.setAttribute('content', dark ? '#3b2a1f' : '#a07155');
         if (window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches) {
-          document.documentElement.classList.add('ios-standalone');
+          if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.retrogram) {
+            document.documentElement.classList.add('ios-standalone');
+          }
+        }
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.retrogram) {
+          document.documentElement.classList.add('native-ios');
         }
       } catch (e) { document.documentElement.dataset.theme = 'light'; }
     })();
   </script>
   <title>Retrogram: Time to Rewind</title>
+  <meta name="description" content="Time to Rewind — glossy square photos, 16 retro film filters, 15s videos, and live Direct chat.">
+  <meta property="og:title" content="Retrogram — Time to Rewind">
+  <meta property="og:description" content="Photo sharing, the way it used to feel. Square photos, 16 retro filters, and a chronological feed.">
+  <meta property="og:image" content="https://retrogramapp.github.io/img/icon-512.png">
+  <meta property="og:type" content="website">
   <link rel="icon" href="img/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="img/apple-touch-icon-180.png">
   <link rel="apple-touch-icon" href="img/apple-touch-icon-180.png">
@@ -30,7 +40,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Retrogram">
   <meta name="format-detection" content="telephone=no">
-  <link rel="stylesheet" href="css/style.css?v=6">
+  <link rel="stylesheet" href="css/style.css?v=7">
 </head>
 <body>
   <header class="topbar">
@@ -49,6 +59,7 @@
     <button id="top-action" class="top-btn right" hidden></button>
   </header>
 
+  <div id="offline-banner" class="offline-banner" hidden>No internet connection — showing cached data.</div>
   <div id="demo-banner" class="demo-banner" hidden>
     Demo preview mode: changes stay only in this browser. Remove <code>?demo=1</code> to use live accounts.
   </div>
@@ -136,7 +147,7 @@
   <div id="modal-root" class="modal-root" hidden></div>
   <div id="toast" class="toast" role="status"></div>
 
-  <script type="module" src="js/app.js?v=6"></script>
+  <script type="module" src="js/app.js?v=7"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('./sw.js').catch(function () {});

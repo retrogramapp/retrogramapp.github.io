@@ -35,6 +35,7 @@ export function defaultEdits() {
     fade: 0,          // 0..100
     vignette: 0,      // 0..100
     sharpen: 0,       // 0..100
+    grain: 0,         // 0..100 35mm film grain
     rotate: 0,        // 0, 90, 180, 270
     straighten: 0,    // -25..25 degrees
     tiltShift: 'off', // 'off' | 'radial' | 'linear'
@@ -48,7 +49,7 @@ function hasCustomEdits(e) {
   if (!e) return false;
   return !!(
     e.glow || e.brightness || e.contrast || e.warmth || e.saturation ||
-    e.highlights || e.shadows || e.fade || e.vignette || e.sharpen ||
+    e.highlights || e.shadows || e.fade || e.vignette || e.sharpen || e.grain ||
     (e.tiltShift && e.tiltShift !== 'off') || e.frame
   );
 }
@@ -166,6 +167,7 @@ export function applyFilter(ctx, w, h, name, edits = null) {
   const d = img.data;
   const cx = w / 2, cy = h / 2, maxD2 = cx * cx + cy * cy;
 
+  const grainAmt = (e.grain || 0) * 0.42;
   for (let y = 0, i = 0; y < h; y++) {
     const dy2 = (y - cy) * (y - cy);
     for (let x = 0; x < w; x++, i += 4) {
@@ -184,6 +186,10 @@ export function applyFilter(ctx, w, h, name, edits = null) {
       if (vignette > 0.001) {
         const k = 1 - vignette * Math.pow(((x - cx) * (x - cx) + dy2) / maxD2, 1.4);
         r *= k; g *= k; b *= k;
+      }
+      if (grainAmt > 0.1) {
+        const n = (Math.random() - 0.5) * grainAmt;
+        r += n; g += n; b += n;
       }
       d[i] = clamp(r); d[i + 1] = clamp(g); d[i + 2] = clamp(b);
     }
