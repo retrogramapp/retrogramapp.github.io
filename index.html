@@ -58,8 +58,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Retrogram">
   <meta name="format-detection" content="telephone=no">
-  <link rel="stylesheet" href="css/style.css?v=22">
-  <link rel="stylesheet" href="css/landing.css?v=22">
+  <link rel="stylesheet" href="css/style.css?v=23">
+  <link rel="stylesheet" href="css/landing.css?v=23">
 </head>
 <body>
   <!-- ============================================================
@@ -399,7 +399,7 @@
       <svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span>Back</span>
     </button>
-    <a class="logo" id="top-logo" href="#/" aria-label="Retrogram home"><img class="wordmark-img" src="img/wordmark.png" alt="Retrogram" width="124" height="30"><span class="ver-tag" id="ver-tag">v22</span></a>
+    <a class="logo" id="top-logo" href="#/" aria-label="Retrogram home"><img class="wordmark-img" src="img/wordmark.png" alt="Retrogram" width="124" height="30"><span class="ver-tag" id="ver-tag">v23</span></a>
     <span class="top-title" id="top-title" hidden></span>
     <a id="top-direct" class="top-btn right icon-only" href="#/direct" aria-label="Direct messages" hidden>
       <svg viewBox="0 0 24 24">
@@ -515,13 +515,13 @@
   <script>
     if (document.documentElement.classList.contains('rg-landing')) {
       var ls = document.createElement('script');
-      ls.src = 'js/landing.js?v=22';
+      ls.src = 'js/landing.js?v=23';
       ls.defer = true;
       document.body.appendChild(ls);
     } else {
       var as = document.createElement('script');
       as.type = 'module';
-      as.src = 'js/app.js?v=22';
+      as.src = 'js/app.js?v=23';
       document.body.appendChild(as);
     }
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
