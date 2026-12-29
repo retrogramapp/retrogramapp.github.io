@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=18';
-import { APP_NAME, APP_VERSION, TAGLINE } from './config.js?v=18';
+import { api, DEMO } from './api.js?v=19';
+import { APP_NAME, APP_VERSION, TAGLINE } from './config.js?v=19';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=18';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=18';
+} from './filters.js?v=19';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=19';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -27,6 +27,12 @@ async function shareLink(title, url) {
 }
 
 const $view = document.getElementById('view');
+const $pager = document.getElementById('tab-pager');
+const $track = document.getElementById('tab-track');
+const $pagerDim = document.getElementById('pager-dim');
+const $navStack = document.getElementById('nav-stack');
+const $authHost = document.getElementById('auth-host');
+const tabPaneEls = [...document.querySelectorAll('#tab-track > .tab-pane')];
 const $modal = document.getElementById('modal-root');
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -1779,17 +1785,20 @@ function openCreateGroupModal() {
 }
 
 // ---------------------------------------------------------------
-// Router & Top Bar Chrome
+// Native iOS App Router: Persistent 5-Tab Pager + 30% Parallax Stack
+// (Loads all 5 tabs + Direct Inbox once at launch — zero reloads!)
 // ---------------------------------------------------------------
-let current = 0;
 let routedAs = null;
-let lastPath = null;
-let routeCleanup = null;
-const scrollMemory = new Map();
 const postCache = new Map();
 let topActionHandler = null;
-let navDir = null; // 'next' | 'prev' | null (directional slide-in animation)
-let pendingEnterCls = 'enter';
+let activeTabIdx = 0;
+let tabStates = []; // 5 persistent mounted tab contexts
+let navStack = [];  // Pushed overlay layers (UINavigationController stack)
+let authGen = 0;
+let swipeJustEndedAt = 0;
+let directInboxCache = null; // Preloaded { inbox, groups, notes } for 0ms Direct open
+let suppressHashCount = 0;
+let poppingLock = false;
 
 function getRootTabs() {
   const me = api.currentUser();
@@ -1806,38 +1815,430 @@ function currentPath() {
   let p = location.hash.slice(1) || '/';
   return p.startsWith('/') ? p : '/';
 }
-
-function setCleanup(fn) {
-  if (routeCleanup) { try { routeCleanup(); } catch {} }
-  routeCleanup = fn;
+function activeCtx() {
+  return navStack.length ? navStack[navStack.length - 1] : (tabStates[activeTabIdx] || null);
+}
+function activeScrollEl() {
+  const ctx = activeCtx();
+  return ctx?.scrollEl || ctx?.el || null;
 }
 
-function paint(token, html) {
-  if (token !== current) return false;
-  $view.innerHTML = html;
-  hydrateCachedImages($view);
-  if (pendingEnterCls) {
-    const cls = pendingEnterCls;
-    pendingEnterCls = null;
-    $view.classList.remove('enter', 'enter-next', 'enter-prev');
-    void $view.offsetWidth;
-    $view.classList.add(cls);
+function setTopAction(label, onClick, ctx = null) {
+  if (ctx) {
+    ctx.topAction = label ? { label, onClick } : null;
+    if (!ctx.isVisible()) return;
   }
-  return true;
-}
-
-const go = (path, dir = null) => {
-  if (dir) navDir = dir;
-  if (location.hash === '#' + path) route();
-  else location.hash = path;
-};
-
-function setTopAction(label, onClick) {
   const btn = $('#top-action');
   if (!label) { btn.hidden = true; topActionHandler = null; return; }
   btn.textContent = label;
   btn.hidden = false;
   topActionHandler = onClick;
+}
+
+function setCleanup(fn, ctx = null) {
+  const target = ctx || activeCtx();
+  if (!target) return;
+  if (target.cleanup) { try { target.cleanup(); } catch {} }
+  target.cleanup = fn;
+}
+
+function paint(ctx, html) {
+  if (!ctx || !ctx.isAlive()) return false;
+  return ctx.paint(html);
+}
+
+const go = path => {
+  if (location.hash === '#' + path) route();
+  else location.hash = path;
+};
+
+function makeTabCtx(spec, el) {
+  const ctx = {
+    kind: 'tab',
+    tabIdx: spec.idx,
+    path: spec.path,
+    label: spec.label,
+    el,
+    scrollEl: el,
+    gen: 0,
+    titleHtml: null,
+    topAction: null,
+    cleanup: null,
+    onActivate: null,
+    refresh: null,
+    isAlive: () => tabStates[spec.idx] === ctx && ctx.gen === ctx._activeGen,
+    isVisible: () => navStack.length === 0 && activeTabIdx === spec.idx && !document.body.classList.contains('auth-page'),
+    $: sel => el.querySelector(sel),
+    $$: sel => el.querySelectorAll(sel),
+    paint: html => {
+      if (!ctx.isAlive()) return false;
+      el.innerHTML = html;
+      hydrateCachedImages(el);
+      return true;
+    },
+    setTitle: html => {
+      ctx.titleHtml = html;
+      if (ctx.isVisible()) {
+        $('#top-title').innerHTML = html;
+        hydrateCachedImages($('.topbar'));
+      }
+    },
+    setTopAction: (label, fn) => setTopAction(label, fn, ctx),
+    setCleanup: fn => setCleanup(fn, ctx),
+    mount: () => {
+      if (ctx.cleanup) { try { ctx.cleanup(); } catch {} ctx.cleanup = null; }
+      ctx.gen = (ctx.gen || 0) + 1;
+      ctx._activeGen = ctx.gen;
+      ctx.titleHtml = null;
+      ctx.topAction = null;
+      spec.run(ctx).catch(e => {
+        console.error(e);
+        ctx.paint(errorBox(e.message || String(e)));
+      });
+    },
+  };
+  return ctx;
+}
+
+function makeLayerCtx(path, outerEl, bodyEl, dimEl, fn, args, isDm) {
+  const ctx = {
+    kind: 'layer',
+    path,
+    el: outerEl,
+    scrollEl: outerEl,
+    bodyEl,
+    dimEl,
+    isDm,
+    alive: true,
+    titleHtml: null,
+    topAction: null,
+    cleanup: null,
+    isAlive: () => ctx.alive,
+    isVisible: () => navStack.length > 0 && navStack[navStack.length - 1] === ctx,
+    $: sel => bodyEl.querySelector(sel),
+    $$: sel => bodyEl.querySelectorAll(sel),
+    paint: html => {
+      if (!ctx.isAlive()) return false;
+      bodyEl.innerHTML = html;
+      hydrateCachedImages(bodyEl);
+      return true;
+    },
+    setTitle: html => {
+      ctx.titleHtml = html;
+      if (ctx.isVisible()) {
+        $('#top-title').innerHTML = html;
+        hydrateCachedImages($('.topbar'));
+      }
+    },
+    setTopAction: (label, fnClick) => setTopAction(label, fnClick, ctx),
+    setCleanup: fnClean => setCleanup(fnClean, ctx),
+    reload: () => {
+      if (!ctx.alive) return;
+      if (ctx.cleanup) { try { ctx.cleanup(); } catch {} ctx.cleanup = null; }
+      fn(ctx, ...args).catch(e => {
+        console.error(e);
+        ctx.paint(errorBox(e.message || String(e)));
+      });
+    },
+  };
+  return ctx;
+}
+
+function makeAuthCtx() {
+  const g = ++authGen;
+  const ctx = {
+    kind: 'auth',
+    el: $authHost,
+    scrollEl: $authHost,
+    gen: g,
+    isAlive: () => ctx.gen === authGen,
+    isVisible: () => document.body.classList.contains('auth-page'),
+    $: sel => $authHost.querySelector(sel),
+    $$: sel => $authHost.querySelectorAll(sel),
+    paint: html => {
+      if (!ctx.isAlive()) return false;
+      $authHost.innerHTML = html;
+      return true;
+    },
+    setTitle: () => {},
+    setTopAction: () => {},
+    setCleanup: () => {},
+  };
+  return ctx;
+}
+
+async function preloadDirectInbox() {
+  if (!api.currentUser()) return null;
+  try {
+    const [inbox, groups, notes] = await Promise.all([
+      api.getDirectInbox(),
+      api.getGroupInbox().catch(() => []),
+      api.getNotes().catch(() => []),
+    ]);
+    directInboxCache = { inbox, groups, notes, ts: Date.now() };
+    const avUrls = [
+      ...inbox.slice(0, 12).map(c => c.user?.avatar_url),
+      ...notes.slice(0, 10).map(n => n.user?.avatar_url),
+    ].filter(Boolean);
+    if (avUrls.length) prefetchUrls(avUrls);
+    return directInboxCache;
+  } catch { return directInboxCache; }
+}
+
+function mountAllTabs(me) {
+  routedAs = me.id;
+  clearNavStackImmediate();
+  tabStates.forEach(s => { try { s.cleanup?.(); } catch {} });
+  const specs = [
+    { idx: 0, path: '/', label: 'Home', run: ctx => viewFeed(ctx) },
+    { idx: 1, path: '/explore', label: 'Explore', run: ctx => viewExplore(ctx) },
+    { idx: 2, path: '/new', label: 'Share', run: ctx => viewNew(ctx) },
+    { idx: 3, path: '/activity', label: 'Activity', run: ctx => viewActivity(ctx) },
+    { idx: 4, path: `/u/${me.username}`, label: 'Profile', run: ctx => viewProfile(ctx, me.username) },
+  ];
+  tabStates = specs.map(sp => {
+    const el = tabPaneEls[sp.idx];
+    el.innerHTML = '';
+    el.scrollTop = 0;
+    return makeTabCtx(sp, el);
+  });
+  // Load ALL 5 tabs + Direct Inbox simultaneously at boot so every screen is ready immediately!
+  tabStates.forEach(ctx => ctx.mount());
+  preloadDirectInbox();
+  checkActivity();
+  checkDirectBadge();
+}
+
+function refreshTab(idx) {
+  const s = tabStates[idx];
+  if (!s) return;
+  const me = api.currentUser();
+  if (idx === 4 && me) s.path = `/u/${me.username}`;
+  if (s.refresh) s.refresh();
+  else s.mount();
+}
+
+function reloadActive() {
+  const ctx = activeCtx();
+  if (!ctx) return;
+  if (ctx.kind === 'layer') ctx.reload();
+  else if (ctx.kind === 'tab') refreshTab(ctx.tabIdx);
+}
+
+function getUnderVisual() {
+  if (navStack.length >= 2) {
+    const u = navStack[navStack.length - 2];
+    return { el: u.el, dim: u.dimEl };
+  }
+  return { el: $pager, dim: $pagerDim };
+}
+
+function syncChrome() {
+  const me = api.currentUser();
+  if (!me || document.body.classList.contains('auth-page')) return;
+  const top = navStack.length ? navStack[navStack.length - 1] : null;
+  const ctx = top || tabStates[activeTabIdx];
+  const path = ctx?.path || '/';
+
+  document.body.classList.toggle('dm-screen', !!top?.isDm);
+  if (!top?.isDm) {
+    document.documentElement.style.removeProperty('--vvh');
+    document.documentElement.style.removeProperty('--kb-safe-bottom');
+  }
+
+  $('#back-btn').hidden = !top;
+  $('#top-direct').hidden = !!top || activeTabIdx !== 0;
+
+  let title = null;
+  for (const [re, t] of TITLES) {
+    const m = path.match(re);
+    if (m) { title = typeof t === 'function' ? t(m) : t; break; }
+  }
+  const showLogo = !top && activeTabIdx === 0;
+  $('#top-logo').hidden = !showLogo;
+  $('#top-title').hidden = showLogo;
+  if (!showLogo) {
+    if (ctx?.titleHtml) {
+      $('#top-title').innerHTML = ctx.titleHtml;
+      hydrateCachedImages($('.topbar'));
+    } else {
+      $('#top-title').textContent = title || '';
+    }
+  }
+
+  if (ctx?.topAction) setTopAction(ctx.topAction.label, ctx.topAction.onClick);
+  else setTopAction(null);
+
+  document.querySelectorAll('.tabbar a').forEach(a => a.classList.remove('active'));
+  $('#tab-profile').href = `#/u/${me.username}`;
+  const tabIds = ['#tab-home', '#tab-explore', '#tab-new', '#tab-activity', '#tab-profile'];
+  const activeSel = !top
+    ? tabIds[activeTabIdx]
+    : path === '/requests' ? '#tab-activity'
+      : path === '/edit' ? '#tab-profile'
+        : tabIds[activeTabIdx];
+  if (activeSel) $(activeSel)?.classList.add('active');
+}
+
+function selectTab(idx, { animate = true, syncUrl = true } = {}) {
+  const clamped = Math.max(0, Math.min(4, idx));
+  activeTabIdx = clamped;
+  stopAllMusic();
+  $track.style.transition = animate ? 'transform .26s cubic-bezier(.22, 1, .36, 1)' : 'none';
+  $track.style.transform = `translate3d(${-clamped * 20}%, 0, 0)`;
+  syncChrome();
+  tabStates[clamped]?.onActivate?.();
+  if (syncUrl && tabStates[clamped]) {
+    const targetHash = '#' + tabStates[clamped].path;
+    if (location.hash !== targetHash) {
+      suppressHashCount++;
+      history.replaceState(null, '', targetHash);
+      setTimeout(() => { suppressHashCount = Math.max(0, suppressHashCount - 1); }, 60);
+    }
+  }
+}
+
+function clearNavStackImmediate() {
+  while (navStack.length) {
+    const layer = navStack.pop();
+    layer.alive = false;
+    try { layer.cleanup?.(); } catch {}
+    layer.el.remove();
+  }
+  $pager.style.transition = 'none';
+  $pager.style.transform = '';
+  $pagerDim.style.transition = 'none';
+  $pagerDim.style.opacity = '0';
+}
+
+function pushLayer(path, fn, args, { animate = true } = {}) {
+  stopAllMusic();
+  const isDm = /^\/(direct|group)\//.test(path);
+  const under = navStack.length
+    ? { el: navStack[navStack.length - 1].el, dim: navStack[navStack.length - 1].dimEl }
+    : { el: $pager, dim: $pagerDim };
+
+  const el = document.createElement('section');
+  el.className = `nav-layer${isDm ? ' dm-layer' : ''}`;
+  el.style.zIndex = String(isDm ? 25 + navStack.length : 10 + navStack.length);
+  const dimEl = document.createElement('div');
+  dimEl.className = 'stack-dim';
+  el.appendChild(dimEl);
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'nav-layer-body';
+  bodyEl.style.minHeight = '100%';
+  if (isDm) bodyEl.style.height = '100%';
+  el.appendChild(bodyEl);
+  $navStack.appendChild(el);
+
+  const ctx = makeLayerCtx(path, el, bodyEl, dimEl, fn, args, isDm);
+  navStack.push(ctx);
+  syncChrome();
+
+  if (animate) {
+    el.style.transition = 'none';
+    el.style.transform = 'translate3d(100%, 0, 0)';
+    under.el.style.transition = 'none';
+    under.dim.style.transition = 'none';
+    void el.offsetWidth;
+    el.style.transition = 'transform .27s cubic-bezier(.22, 1, .36, 1)';
+    el.style.transform = 'translate3d(0, 0, 0)';
+    under.el.style.transition = 'transform .27s cubic-bezier(.22, 1, .36, 1)';
+    under.el.style.transform = 'translate3d(-28%, 0, 0)';
+    under.dim.style.transition = 'opacity .27s ease';
+    under.dim.style.opacity = '0.24';
+  } else {
+    el.style.transform = 'translate3d(0, 0, 0)';
+    under.el.style.transform = 'translate3d(-28%, 0, 0)';
+    under.dim.style.opacity = '0.24';
+  }
+
+  fn(ctx, ...args).catch(e => {
+    console.error(e);
+    ctx.paint(errorBox(e.message || String(e)));
+  });
+}
+
+function finalizePopLayer(layer, under, { syncHistory = true } = {}) {
+  layer.alive = false;
+  try { layer.cleanup?.(); } catch {}
+  layer.el.remove();
+  under.el.style.transition = 'none';
+  under.el.style.transform = '';
+  under.dim.style.transition = 'none';
+  under.dim.style.opacity = '0';
+  syncChrome();
+  if (syncHistory) {
+    const dest = activeCtx()?.path || '/';
+    if (location.hash !== '#' + dest) {
+      suppressHashCount++;
+      history.replaceState(null, '', '#' + dest);
+      setTimeout(() => { suppressHashCount = Math.max(0, suppressHashCount - 1); }, 60);
+    }
+  }
+}
+
+function beginPopDrag() {
+  if (!navStack.length || poppingLock) return false;
+  const top = navStack[navStack.length - 1];
+  const under = getUnderVisual();
+  top.el.style.transition = 'none';
+  under.el.style.transition = 'none';
+  under.dim.style.transition = 'none';
+  return true;
+}
+
+function updatePopDrag(dx) {
+  if (!navStack.length) return;
+  const top = navStack[navStack.length - 1];
+  const under = getUnderVisual();
+  const vw = $view.clientWidth || window.innerWidth || 402;
+  const shift = Math.max(0, Math.min(vw, dx));
+  const pct = shift / vw;
+  top.el.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
+  under.el.style.transform = `translate3d(${(-28 * (1 - pct)).toFixed(2)}%, 0, 0)`;
+  under.dim.style.opacity = String((0.24 * (1 - pct)).toFixed(3));
+}
+
+function endPopDrag(dx, vx) {
+  if (!navStack.length) return;
+  const vw = $view.clientWidth || window.innerWidth || 402;
+  const pct = Math.max(0, dx) / vw;
+  if (pct > 0.28 || (vx > 0.38 && dx > 28)) {
+    haptic('light');
+    commitPopAnimated({ syncHistory: true });
+  } else {
+    const top = navStack[navStack.length - 1];
+    const under = getUnderVisual();
+    top.el.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
+    top.el.style.transform = 'translate3d(0, 0, 0)';
+    under.el.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
+    under.el.style.transform = 'translate3d(-28%, 0, 0)';
+    under.dim.style.transition = 'opacity .24s ease';
+    under.dim.style.opacity = '0.24';
+  }
+}
+
+function commitPopAnimated({ syncHistory = true } = {}) {
+  if (!navStack.length || poppingLock) return;
+  poppingLock = true;
+  stopAllMusic();
+  const top = navStack.pop();
+  const under = navStack.length
+    ? { el: navStack[navStack.length - 1].el, dim: navStack[navStack.length - 1].dimEl }
+    : { el: $pager, dim: $pagerDim };
+
+  top.el.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
+  top.el.style.transform = 'translate3d(100%, 0, 0)';
+  under.el.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
+  under.el.style.transform = 'translate3d(0, 0, 0)';
+  under.dim.style.transition = 'opacity .24s ease';
+  under.dim.style.opacity = '0';
+
+  setTimeout(() => {
+    poppingLock = false;
+    finalizePopLayer(top, under, { syncHistory });
+  }, 240);
 }
 
 const routes = [
@@ -1863,54 +2264,75 @@ const routes = [
 ];
 
 async function route() {
-  if (lastPath) scrollMemory.set(lastPath, window.scrollY);
-  setCleanup(null);
+  if (suppressHashCount > 0) return;
   stopAllMusic();
-  document.body.classList.remove('dm-screen', 'kb-open');
-  document.documentElement.style.removeProperty('--vvh');
-  document.documentElement.style.removeProperty('--kb-safe-bottom');
-  $view.classList.remove('swiping-back', 'swiping-next', 'enter', 'enter-next', 'enter-prev');
-  $view.style.transition = '';
-  $view.style.transform = '';
-  const lp = $('.edge-back-pill'), rp = $('.edge-next-pill');
-  if (lp) { lp.style.opacity = '0'; lp.style.transform = 'translate(-100%, -50%)'; }
-  if (rp) { rp.style.opacity = '0'; rp.style.transform = 'translate(100%, -50%)'; }
-  pendingEnterCls = navDir === 'next' ? 'enter-next' : navDir === 'prev' ? 'enter-prev' : 'enter';
-  navDir = null;
+  document.body.classList.remove('kb-open');
   document.querySelectorAll('.story-viewer, .lightbox').forEach(el => el.remove());
   modalOnClose = null;
   closeModal();
-  setTopAction(null);
-  let path = location.hash.slice(1) || '/';
-  if (!path.startsWith('/')) path = '/';
-  lastPath = path;
+
+  let path = currentPath();
   const me = api.currentUser();
-  routedAs = me?.id || null;
   const isAuthPage = path === '/login' || path === '/signup';
+
   if (!me && !isAuthPage) return go('/login');
   if (me && isAuthPage) return go('/');
 
-  document.body.classList.toggle('auth-page', isAuthPage);
-  updateChrome(path, me);
+  if (isAuthPage) {
+    routedAs = null;
+    clearNavStackImmediate();
+    tabStates.forEach(s => { try { s.cleanup?.(); } catch {} });
+    tabStates = [];
+    directInboxCache = null;
+    document.body.classList.add('auth-page');
+    document.body.classList.remove('dm-screen');
+    $authHost.hidden = false;
+    const ctx = makeAuthCtx();
+    if (path === '/signup') viewSignup(ctx); else viewLogin(ctx);
+    return;
+  }
 
-  const token = ++current;
+  document.body.classList.remove('auth-page');
+  $authHost.hidden = true;
+  $authHost.innerHTML = '';
+
+  // Mount ALL 5 persistent tabs + preload Direct Inbox ONCE per user session!
+  const firstBoot = routedAs !== me.id || tabStates.length !== 5;
+  if (firstBoot) mountAllTabs(me);
+
+  // Navigating to one of the 5 root tabs? Never reload — glide straight to it!
+  const tabs = getRootTabs();
+  const rootIdx = tabs.findIndex(tab => tab.path === path);
+  if (rootIdx >= 0) {
+    if (navStack.length === 1 && rootIdx === activeTabIdx && !firstBoot) {
+      commitPopAnimated({ syncHistory: false });
+      return;
+    }
+    clearNavStackImmediate();
+    selectTab(rootIdx, { animate: !firstBoot, syncUrl: false });
+    return;
+  }
+
+  // Already on this exact pushed layer? No-op!
+  if (navStack.length && navStack[navStack.length - 1].path === path) {
+    syncChrome();
+    return;
+  }
+
+  // Browser back popped to the previous stacked layer? Reveal it smoothly with ZERO reload!
+  if (navStack.length >= 2 && navStack[navStack.length - 2].path === path) {
+    commitPopAnimated({ syncHistory: false });
+    return;
+  }
+
+  // Push a brand new layer onto the parallax UINavigationController stack!
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (!m) continue;
-    const savedY = scrollMemory.get(path) || 0;
-    window.scrollTo(0, 0);
-    try {
-      await fn(token, ...m.slice(1).map(decodeURIComponent));
-      if (token === current && savedY > 0 && (path === '/' || path === '/explore')) {
-        requestAnimationFrame(() => window.scrollTo(0, savedY));
-      }
-    } catch (e) {
-      console.error(e);
-      paint(token, errorBox(e.message || String(e)));
-    }
+    pushLayer(path, fn, m.slice(1).map(decodeURIComponent), { animate: !firstBoot });
     return;
   }
-  paint(token, '<div class="empty"><h3>Page not found</h3><p><a href="#/">Go home</a></p></div>');
+  pushLayer(path, ctx => { ctx.paint('<div class="empty"><h3>Page not found</h3><p><a href="#/">Go home</a></p></div>'); }, [], { animate: false });
 }
 
 const TITLES = [
@@ -1932,31 +2354,6 @@ const TITLES = [
   [/^\/u\/[^/]+\/following$/, 'Following'],
   [/^\/u\/([^/]+)$/, m => decodeURIComponent(m[1])],
 ];
-
-function updateChrome(path, me) {
-  const roots = ['/', '/explore', '/new', '/activity'];
-  const isMyProfile = me && path === `/u/${me.username}`;
-  $('#back-btn').hidden = roots.includes(path) || isMyProfile;
-  $('#top-direct').hidden = path !== '/';
-
-  let title = null;
-  for (const [re, t] of TITLES) {
-    const m = path.match(re);
-    if (m) { title = typeof t === 'function' ? t(m) : t; break; }
-  }
-  $('#top-logo').hidden = !!title;
-  $('#top-title').hidden = !title;
-  $('#top-title').textContent = title || '';
-
-  document.querySelectorAll('.tabbar a').forEach(a => a.classList.remove('active'));
-  if (!me) return;
-  $('#tab-profile').href = `#/u/${me.username}`;
-  const active = path === '/' ? '#tab-home' : path === '/explore' ? '#tab-explore'
-    : path === '/new' ? '#tab-new' : path === '/activity' || path === '/requests' ? '#tab-activity'
-    : isMyProfile || path === '/edit' ? '#tab-profile' : null;
-  if (active) $(active).classList.add('active');
-  if (path === '/') { checkActivity(); checkDirectBadge(); }
-}
 
 const seenKey = () => `retrogram-activity-seen-${api.currentUser()?.id}`;
 let pillShownFor = '';
@@ -2105,15 +2502,20 @@ async function toggleLike(article, forceOn = false) {
   haptic(forceOn ? 'medium' : 'light');
   p.liked_by_me = on;
   p.like_count += on ? 1 : -1;
-  $('.like', article).classList.toggle('on', on);
-  $('.likes', article).innerHTML = likeLine(p.like_count);
+  const syncDom = (isOn, cnt) => {
+    $view.querySelectorAll(`.post[data-id="${CSS.escape(id)}"]`).forEach(el => {
+      $('.like', el)?.classList.toggle('on', isOn);
+      const lEl = $('.likes', el);
+      if (lEl) lEl.innerHTML = likeLine(cnt);
+    });
+  };
+  syncDom(on, p.like_count);
   try {
     await (on ? api.like(id) : api.unlike(id));
   } catch (e) {
     p.liked_by_me = !on;
     p.like_count += on ? -1 : 1;
-    $('.like', article).classList.toggle('on', !on);
-    $('.likes', article).innerHTML = likeLine(p.like_count);
+    syncDom(!on, p.like_count);
     toast(e.message);
   }
 }
@@ -2125,13 +2527,16 @@ async function toggleBookmark(article) {
   const on = !p.bookmarked_by_me;
   haptic('light');
   p.bookmarked_by_me = on;
-  $('.save', article).classList.toggle('on', on);
+  const syncDom = isOn => {
+    $view.querySelectorAll(`.post[data-id="${CSS.escape(id)}"] .save`).forEach(el => el.classList.toggle('on', isOn));
+  };
+  syncDom(on);
   try {
     await (on ? api.bookmark(id) : api.unbookmark(id));
     toast(on ? 'Saved to your profile' : 'Removed from saved');
   } catch (e) {
     p.bookmarked_by_me = !on;
-    $('.save', article).classList.toggle('on', !on);
+    syncDom(!on);
     toast(e.message);
   }
 }
@@ -2139,6 +2544,7 @@ async function toggleBookmark(article) {
 // Single-tap plays video / toggles photo tags; double-tap likes!
 let lastTap = { el: null, t: 0, timer: 0 };
 $view.addEventListener('pointerup', e => {
+  if (Date.now() - swipeJustEndedAt < 320) return;
   if (e.target.closest('button, a')) return;
   const wrap = e.target.closest('[data-action="tap"]');
   if (!wrap) return;
@@ -2199,7 +2605,8 @@ $view.addEventListener('click', async e => {
 
   if (action === 'comment' && location.hash === `#/p/${article.dataset.id}`) {
     e.preventDefault();
-    $('#comment-input')?.focus();
+    const scope = btn.closest('.nav-layer, .tab-pane') || document;
+    $('#comment-input', scope)?.focus();
   }
 
   if (action === 'post-menu') {
@@ -2230,7 +2637,7 @@ $view.addEventListener('click', async e => {
             await api.toggleCommentsDisabled(p.id, !p.comments_disabled);
             p.comments_disabled = !p.comments_disabled;
             toast(p.comments_disabled ? 'Comments turned off' : 'Comments turned on');
-            if (location.hash === `#/p/${p.id}`) route();
+            if (location.hash === `#/p/${p.id}`) reloadActive();
             else article.outerHTML = postCard(p, { full: false });
           } catch (err) { toast(err.message); }
         },
@@ -2243,8 +2650,9 @@ $view.addEventListener('click', async e => {
             p.is_archived = !p.is_archived;
             haptic('light');
             toast(p.is_archived ? 'Moved to Archive (Settings → Archived Posts)' : 'Restored to your profile!');
-            if (location.hash === `#/p/${p.id}`) route();
+            if (location.hash === `#/p/${p.id}`) reloadActive();
             else article.remove();
+            refreshTab(4);
           } catch (err) { toast(err.message); }
         },
       });
@@ -2282,8 +2690,9 @@ $view.addEventListener('click', async e => {
             await api.deletePost(p.id);
             haptic('success');
             toast('Post deleted');
-            if (location.hash === `#/p/${p.id}`) go(`/u/${me.username}`);
-            else article.remove();
+            $view.querySelectorAll(`.post[data-id="${CSS.escape(p.id)}"]`).forEach(el => el.remove());
+            refreshTab(4);
+            if (location.hash === `#/p/${p.id}`) commitPopAnimated({ syncHistory: true });
           } catch (err) { toast(err.message); }
         },
       });
@@ -2291,7 +2700,7 @@ $view.addEventListener('click', async e => {
       items.push({
         label: `Mute @${p.user.username}`,
         onClick: async () => {
-          try { await api.muteUser(p.user.id); toast(`Muted @${p.user.username} from your feed & stories`); route(); }
+          try { await api.muteUser(p.user.id); toast(`Muted @${p.user.username} from your feed & stories`); refreshTab(0); }
           catch (err) { toast(err.message); }
         },
       });
@@ -2300,7 +2709,7 @@ $view.addEventListener('click', async e => {
         label: `Block @${p.user.username}`, danger: true,
         onClick: async () => {
           if (!(await openConfirm({ title: `Block @${p.user.username}? You won’t see each other’s posts.`, confirmLabel: `Block @${p.user.username}` }))) return;
-          try { await api.blockUser(p.user.id); toast(`Blocked @${p.user.username}`); route(); }
+          try { await api.blockUser(p.user.id); toast(`Blocked @${p.user.username}`); refreshTab(0); refreshTab(1); if (navStack.length) commitPopAnimated({ syncHistory: true }); }
           catch (err) { toast(err.message); }
         },
       });
@@ -2329,7 +2738,8 @@ $view.addEventListener('click', async e => {
   }
 
   if (action === 'reply-comment') {
-    const inp = $('#comment-input');
+    const scope = btn.closest('.nav-layer, .tab-pane') || document;
+    const inp = $('#comment-input', scope);
     if (inp) {
       inp.value = `@${btn.dataset.user} ${inp.value}`;
       inp.focus();
@@ -2415,7 +2825,7 @@ function wireInlineFollows(root) {
 // ---------------------------------------------------------------
 // Screens: Feed (with Pull-to-Refresh + Load More)
 // ---------------------------------------------------------------
-async function viewFeed(t) {
+async function viewFeed(ctx) {
   const PAGE = 12;
   const me = api.currentUser();
   const FEED_CACHE_KEY = `rg-feed-cache-${DEMO ? 'demo' : me.id}`;
@@ -2423,6 +2833,7 @@ async function viewFeed(t) {
   let storyGroups = [];
   let hasMore = false;
   let hadCache = false;
+  const q = ctx.$;
 
   try {
     const raw = localStorage.getItem(FEED_CACHE_KEY);
@@ -2481,7 +2892,7 @@ async function viewFeed(t) {
   };
 
   const renderFeed = () => {
-    if (!paint(t, `
+    if (!paint(ctx, `
       <button class="new-posts-pill" id="new-posts-pill" hidden>↑ New posts</button>
       <div class="ptr-bar" id="ptr-bar"><div class="mini-spin"></div><span>Refreshing feed…</span></div>
       ${renderStoriesTray()}
@@ -2502,10 +2913,10 @@ async function viewFeed(t) {
     const refreshStories = async () => {
       storyGroups = await api.getStoriesFeed().catch(() => storyGroups);
       saveFeedCache();
-      if (t === current) renderFeed();
+      if (ctx.isAlive()) renderFeed();
     };
 
-    $('#stories-tray')?.addEventListener('click', e => {
+    q('#stories-tray')?.addEventListener('click', e => {
       if (e.target.closest('[data-add-story]')) {
         e.stopPropagation();
         openCreateStoryModal(refreshStories);
@@ -2523,23 +2934,23 @@ async function viewFeed(t) {
       }
     });
 
-    $('#new-posts-pill')?.addEventListener('click', () => {
+    q('#new-posts-pill')?.addEventListener('click', () => {
       haptic('light');
-      scrollMemory.set('/', 0);
-      route();
+      ctx.el.scrollTo({ top: 0, behavior: 'smooth' });
+      doRefresh(false);
     });
 
-    // Interactive elastic Pull-to-Refresh tracking your finger in real time!
+    // Interactive elastic Pull-to-Refresh inside Home scroll pane!
     let startY = 0, pullDist = 0, triggered = false;
-    const ptrBar = $('#ptr-bar');
+    const ptrBar = q('#ptr-bar');
     const ptrSpin = ptrBar ? $('.mini-spin', ptrBar) : null;
     const ptrTxt = ptrBar ? $('span', ptrBar) : null;
     const onTouchStart = e => {
-      if (window.scrollY <= 2) { startY = e.touches[0].clientY; pullDist = 0; triggered = false; }
+      if (ctx.el.scrollTop <= 2) { startY = e.touches[0].clientY; pullDist = 0; triggered = false; }
       else startY = 0;
     };
     const onTouchMove = e => {
-      if (!startY || window.scrollY > 2) return;
+      if (!startY || ctx.el.scrollTop > 2) return;
       const dy = e.touches[0].clientY - startY;
       if (dy <= 6) {
         if (pullDist > 0) { pullDist = 0; ptrBar.classList.remove('pulling'); ptrBar.style.height = ''; }
@@ -2561,28 +2972,18 @@ async function viewFeed(t) {
         ptrBar.style.height = '';
         ptrBar.classList.add('active');
         if (ptrTxt) ptrTxt.textContent = 'Refreshing feed…';
-        try {
-          [posts, storyGroups] = await Promise.all([
-            api.getFeed({ limit: PAGE }),
-            api.getStoriesFeed().catch(() => storyGroups),
-          ]);
-          hasMore = posts.length === PAGE;
-          saveFeedCache();
-          checkActivity(); checkDirectBadge();
-          renderFeed();
-          toast('Feed refreshed');
-        } catch (err) { toast(err.message); ptrBar.classList.remove('active'); }
+        await doRefresh(true);
       } else {
         ptrBar.style.height = '';
       }
       pullDist = 0;
     };
-    const fl = $('#feed-list');
+    const fl = q('#feed-list');
     fl?.addEventListener('touchstart', onTouchStart, { passive: true });
     fl?.addEventListener('touchmove', onTouchMove, { passive: true });
     fl?.addEventListener('touchend', onTouchEnd, { passive: true });
 
-    $('#load-more')?.addEventListener('click', async e => {
+    q('#load-more')?.addEventListener('click', async e => {
       const btn = e.currentTarget;
       btn.disabled = true; btn.textContent = 'Loading…';
       try {
@@ -2590,7 +2991,7 @@ async function viewFeed(t) {
         const more = await api.getFeed({ before: last?.created_at, limit: PAGE });
         if (more.length) {
           posts.push(...more);
-          const flEl = $('#feed-list');
+          const flEl = q('#feed-list');
           flEl.insertAdjacentHTML('beforeend', more.map(p => postCard(p)).join(''));
           hydrateCachedImages(flEl);
         }
@@ -2601,11 +3002,32 @@ async function viewFeed(t) {
     });
   };
 
+  const doRefresh = async (showToast = false) => {
+    try {
+      const [freshPosts, freshStories] = await Promise.all([
+        api.getFeed({ limit: PAGE }),
+        api.getStoriesFeed().catch(() => storyGroups),
+      ]);
+      if (!ctx.isAlive()) return;
+      posts = freshPosts;
+      storyGroups = freshStories;
+      hasMore = posts.length === PAGE;
+      saveFeedCache();
+      checkActivity(); checkDirectBadge();
+      renderFeed();
+      if (showToast) toast('Feed refreshed');
+    } catch (err) {
+      if (showToast) toast(err.message);
+      q('#ptr-bar')?.classList.remove('active');
+    }
+  };
+  ctx.refresh = () => doRefresh(false);
+
   // Paint cached feed IMMEDIATELY in 0ms while refreshing fresh data quietly in background!
   if (hadCache) {
     renderFeed();
     Promise.all([api.getFeed({ limit: PAGE }), api.getStoriesFeed().catch(() => storyGroups)]).then(([freshPosts, freshStories]) => {
-      if (t !== current) return;
+      if (!ctx.isAlive()) return;
       const oldSig = posts.map(p => `${p.id}:${p.like_count}:${p.comment_count}:${p.caption}:${p.user?.is_verified ? 1 : 0}`).join('|') + '||' + storyGroups.map(g => `${g.user.id}:${g.stories.length}:${g.hasUnseen}`).join('|');
       const newSig = freshPosts.map(p => `${p.id}:${p.like_count}:${p.comment_count}:${p.caption}:${p.user?.is_verified ? 1 : 0}`).join('|') + '||' + freshStories.map(g => `${g.user.id}:${g.stories.length}:${g.hasUnseen}`).join('|');
       posts = freshPosts;
@@ -2616,11 +3038,12 @@ async function viewFeed(t) {
       else prefetchFeedMedia();
     }).catch(() => {});
   } else {
-    paint(t, feedSkeleton());
+    paint(ctx, feedSkeleton());
     [posts, storyGroups] = await Promise.all([
       api.getFeed({ limit: PAGE }),
       api.getStoriesFeed().catch(() => []),
     ]);
+    if (!ctx.isAlive()) return;
     hasMore = posts.length === PAGE;
     saveFeedCache();
     renderFeed();
@@ -2628,28 +3051,33 @@ async function viewFeed(t) {
 
   // Check gently every 30s if friends shared newer posts while on Home
   const feedPoll = setInterval(async () => {
-    if (t !== current || document.hidden || !posts.length) return;
+    if (!ctx.isAlive() || !ctx.isVisible() || document.hidden || !posts.length) return;
     try {
       const latest = await api.getFeed({ limit: 1 });
       if (latest[0] && latest[0].id !== posts[0].id && latest[0].created_at > posts[0].created_at) {
-        const pill = $('#new-posts-pill');
+        const pill = q('#new-posts-pill');
         if (pill) pill.hidden = false;
       }
     } catch {}
   }, 30000);
-  setCleanup(() => clearInterval(feedPoll));
+  ctx.setCleanup(() => clearInterval(feedPoll));
 }
 
 // ---------------------------------------------------------------
 // Post Detail & Likes List
 // ---------------------------------------------------------------
-async function viewPost(t, id) {
-  paint(t, spinner());
-  const p = await api.getPost(id);
-  if (!p) return paint(t, '<div class="empty"><h3>This post isn’t available</h3><p>It may have been deleted or belongs to a private account.</p></div>');
-  const comments = await api.getComments(id);
+async function viewPost(ctx, id) {
+  const q = ctx.$;
+  const cached = postCache.get(id);
+  if (!cached) paint(ctx, spinner());
+  const [p, comments] = await Promise.all([
+    api.getPost(id),
+    api.getComments(id).catch(() => []),
+  ]);
+  if (!ctx.isAlive()) return;
+  if (!p) return paint(ctx, '<div class="empty"><h3>This post isn’t available</h3><p>It may have been deleted or belongs to a private account.</p></div>');
   const me = api.currentUser();
-  if (!paint(t, `
+  if (!paint(ctx, `
     ${postCard(p, { full: true })}
     <section class="comments">
       <ul id="comment-list">${comments.map(c => commentItem(c, me, p)).join('')}</ul>
@@ -2666,17 +3094,17 @@ async function viewPost(t, id) {
     </section>`)) return;
 
   if (p.comments_disabled) return;
-  attachAutocomplete($('#comment-input'), $('#comment-ac'));
+  attachAutocomplete(q('#comment-input'), q('#comment-ac'));
 
-  $('#comment-form').addEventListener('submit', async e => {
+  q('#comment-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const input = $('#comment-input');
+    const input = q('#comment-input');
     const body = input.value.trim();
     if (!body) return;
     input.disabled = true;
     try {
       const c = await api.addComment(id, body);
-      $('#comment-list').insertAdjacentHTML('beforeend', commentItem(c, me, p));
+      q('#comment-list').insertAdjacentHTML('beforeend', commentItem(c, me, p));
       input.value = '';
       p.comment_count++;
     } catch (err) { toast(err.message); }
@@ -2706,24 +3134,24 @@ function commentItem(c, me, post) {
   </li>`;
 }
 
-async function viewPostLikes(t, id) {
-  paint(t, spinner());
+async function viewPostLikes(ctx, id) {
+  paint(ctx, spinner());
   const users = await api.getPostLikes(id);
-  if (!paint(t, `<h2 class="page-title">${plural(users.length, 'Like')}</h2>
+  if (!paint(ctx, `<h2 class="page-title">${plural(users.length, 'Like')}</h2>
     <div class="list" id="likes-list">${users.length
       ? users.map(u => userRow(u, { showFollow: true })).join('')
       : '<div class="empty small"><p>No likes yet.</p></div>'}</div>`)) return;
-  wireInlineFollows($('#likes-list'));
+  wireInlineFollows(ctx.$('#likes-list'));
 }
 
 // ---------------------------------------------------------------
 // Hashtag & Location Pages
 // ---------------------------------------------------------------
-async function viewHashtag(t, tag) {
-  paint(t, spinner());
+async function viewHashtag(ctx, tag) {
+  paint(ctx, spinner());
   const clean = tag.toLowerCase().replace(/^#/, '');
   let { posts, count } = await api.getHashtagPosts(clean, { limit: 30 });
-  if (!paint(t, `
+  if (!paint(ctx, `
     <div class="topic-head">
       <div class="topic-badge">#</div>
       <div><h2>#${esc(clean)}</h2><p>${plural(count, 'post')}</p></div>
@@ -2731,10 +3159,10 @@ async function viewHashtag(t, tag) {
     <div id="topic-grid">${posts.length ? grid(posts) : '<div class="empty small"><p>No posts with this hashtag yet.</p></div>'}</div>`)) return;
 }
 
-async function viewLocation(t, loc) {
-  paint(t, spinner());
+async function viewLocation(ctx, loc) {
+  paint(ctx, spinner());
   let { posts, count } = await api.getLocationPosts(loc, { limit: 30 });
-  if (!paint(t, `
+  if (!paint(ctx, `
     <div class="topic-head">
       <div class="topic-badge">${ICON.pin}</div>
       <div><h2>${esc(loc)}</h2><p>${plural(count, 'post')}</p></div>
@@ -2745,20 +3173,22 @@ async function viewLocation(t, loc) {
 // ---------------------------------------------------------------
 // Profile (Grid | Feed | Tagged | Saved + Private Accounts + Direct)
 // ---------------------------------------------------------------
-async function viewProfile(t, username) {
-  paint(t, spinner());
+async function viewProfile(ctx, username) {
+  const q = ctx.$;
+  paint(ctx, spinner());
   const prof = await api.getProfile(username);
-  if (!prof) return paint(t, '<div class="empty"><h3>User not found</h3><p>That account doesn’t exist.</p></div>');
+  if (!ctx.isAlive()) return;
+  if (!prof) return paint(ctx, '<div class="empty"><h3>User not found</h3><p>That account doesn’t exist.</p></div>');
   const me = api.currentUser();
   const mine = me.id === prof.id;
   const web = safeWebsite(prof.website);
 
-  $('#top-title').innerHTML = `${esc(prof.username)}${vbadge(prof)}`;
+  ctx.setTitle(`${esc(prof.username)}${vbadge(prof)}`);
 
   if (mine) {
-    setTopAction('Settings', () => go('/edit'));
+    ctx.setTopAction('Settings', () => go('/edit'));
   } else {
-    setTopAction('•••', () => {
+    ctx.setTopAction('•••', () => {
       const sheetItems = [];
       if (prof.is_mutual) {
         sheetItems.push({ label: 'Send Direct Message', onClick: () => go(`/direct/${prof.id}`) });
@@ -2788,7 +3218,7 @@ async function viewProfile(t, username) {
                 if (!(await openConfirm({ title: `Block @${prof.username}?`, confirmLabel: `Block @${prof.username}` }))) return;
                 await api.blockUser(prof.id); toast(`Blocked @${prof.username}`);
               }
-              route();
+              reloadActive();
             } catch (err) { toast(err.message); }
           },
         }
@@ -2816,19 +3246,19 @@ async function viewProfile(t, username) {
            </div>`;
 
   const highlights = prof.can_view_posts ? await api.getHighlights(prof.id).catch(() => []) : [];
-  if (t !== current) return;
+  if (!ctx.isAlive()) return;
 
   const highlightsHtml = (prof.can_view_posts && (mine || highlights.length > 0)) ? `
     <div class="highlights-tray" id="hl-tray">
       ${mine ? `<button type="button" class="hl-item" id="hl-add"><div class="hl-circle">+</div><span>New</span></button>` : ''}
       ${highlights.map((h, i) => `
         <button type="button" class="hl-item" data-hl-idx="${i}">
-          <div class="hl-circle"><img src="${esc(h.cover_url || h.stories?.[0]?.image_url || DEFAULT_AVATAR)}" alt=""></div>
+          <div class="hl-circle"><img ${csrcAttr(h.cover_url || h.stories?.[0]?.image_url || DEFAULT_AVATAR)} alt=""></div>
           <span>${esc(h.title)}</span>
         </button>`).join('')}
     </div>` : '';
 
-  if (!paint(t, `
+  if (!paint(ctx, `
     <section class="profile-head">
       <span id="prof-avatar-tap">${avatar(prof, 84)}</span>
       <div class="profile-right">
@@ -2868,15 +3298,15 @@ async function viewProfile(t, username) {
       </div>
     `}`)) return;
 
-  $('#prof-invite')?.addEventListener('click', openInviteFriendsModal);
+  q('#prof-invite')?.addEventListener('click', openInviteFriendsModal);
 
-  $('#prof-avatar-tap')?.addEventListener('click', () => {
+  q('#prof-avatar-tap')?.addEventListener('click', () => {
     if (prof.avatar_url) openLightbox(prof.avatar_url);
   });
 
-  $('#hl-tray')?.addEventListener('click', e => {
+  q('#hl-tray')?.addEventListener('click', e => {
     if (e.target.closest('#hl-add')) {
-      openCreateHighlightModal(() => route());
+      openCreateHighlightModal(() => (mine ? refreshTab(4) : reloadActive()));
       return;
     }
     const b = e.target.closest('[data-hl-idx]');
@@ -2884,18 +3314,18 @@ async function viewProfile(t, username) {
     const h = highlights[+b.dataset.hlIdx];
     if (h?.stories?.length) {
       openStoryViewer([{ user: prof, stories: h.stories }], 0, {
-        isHighlight: true, highlightId: h.id, onChange: () => route(),
+        isHighlight: true, highlightId: h.id, onChange: () => (mine ? refreshTab(4) : reloadActive()),
       });
     } else {
       toast('No stories in this highlight yet.');
     }
   });
 
-  $('#unblock-btn')?.addEventListener('click', async () => {
-    await api.unblockUser(prof.id); toast(`Unblocked @${prof.username}`); route();
+  q('#unblock-btn')?.addEventListener('click', async () => {
+    await api.unblockUser(prof.id); toast(`Unblocked @${prof.username}`); reloadActive();
   });
 
-  const fb = $('#follow-btn');
+  const fb = q('#follow-btn');
   if (fb) fb.addEventListener('click', async () => {
     fb.disabled = true;
     try {
@@ -2916,34 +3346,36 @@ async function viewProfile(t, username) {
       }
       fb.className = `btn ${prof.is_following ? 'green' : prof.is_requested ? '' : 'blue'}`;
       fb.textContent = prof.is_following ? '✓ Following' : prof.is_requested ? 'Requested' : '+ Follow';
-      $('#follower-count').textContent = prof.follower_count;
+      const fc = q('#follower-count');
+      if (fc) fc.textContent = prof.follower_count;
     } catch (e) { toast(e.message); }
     fb.disabled = false;
   });
 
   if (!prof.can_view_posts) return;
 
-  const content = $('#prof-content');
+  const content = q('#prof-content');
   let activeTab = 'grid';
   const loadTab = async tab => {
     activeTab = tab;
-    document.querySelectorAll('#prof-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+    ctx.$$('#prof-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     content.innerHTML = spinner();
     try {
       if (tab === 'grid') {
         const posts = await api.getUserPosts(prof.id, { full: false, limit: 60 });
-        if (activeTab !== tab || t !== current) return;
+        if (activeTab !== tab || !ctx.isAlive()) return;
         content.innerHTML = posts.length ? grid(posts)
           : `<div class="empty small">${mine ? `<p>Share your first photo or 15s video.</p><p><a class="btn primary" href="#/new">Share now</a></p>` : '<p>No posts yet.</p>'}</div>`;
         hydrateCachedImages(content);
+        prefetchUrls(posts.slice(0, 12).map(p => p.image_url).filter(Boolean));
       } else if (tab === 'feed') {
         const posts = await api.getUserPosts(prof.id, { full: true, limit: 30 });
-        if (activeTab !== tab || t !== current) return;
+        if (activeTab !== tab || !ctx.isAlive()) return;
         content.innerHTML = posts.length ? posts.map(p => postCard(p)).join('') : '<div class="empty small"><p>No posts yet.</p></div>';
         hydrateCachedImages(content);
       } else if (tab === 'places') {
         const places = await api.getUserPlaces(prof.id);
-        if (activeTab !== tab || t !== current) return;
+        if (activeTab !== tab || !ctx.isAlive()) return;
         content.innerHTML = places.length
           ? `<div class="list">${places.map(pl => `
               <a class="place-row" href="#/loc/${encodeURIComponent(pl.location)}">
@@ -2954,7 +3386,7 @@ async function viewProfile(t, username) {
         hydrateCachedImages(content);
       } else if (tab === 'tagged') {
         const posts = await api.getTaggedPosts(prof.id);
-        if (activeTab !== tab || t !== current) return;
+        if (activeTab !== tab || !ctx.isAlive()) return;
         content.innerHTML = posts.length ? grid(posts) : '<div class="empty small"><p>No tagged photos yet.</p></div>';
         hydrateCachedImages(content);
       } else if (tab === 'saved') {
@@ -2962,7 +3394,7 @@ async function viewProfile(t, username) {
         const drawSaved = async col => {
           activeCol = col;
           const { posts, collections } = await api.getSavedPosts(col);
-          if (activeTab !== 'saved' || t !== current) return;
+          if (activeTab !== 'saved' || !ctx.isAlive()) return;
           const colBar = collections.length > 1 ? `
             <div class="col-bar" id="saved-cols">
               ${collections.map(c => `<button type="button" class="col-pill ${c.name === activeCol ? 'on' : ''}" data-col="${esc(c.name)}">${esc(c.name)} (${c.count})</button>`).join('')}
@@ -2979,66 +3411,98 @@ async function viewProfile(t, username) {
     } catch (e) { content.innerHTML = errorBox(e.message); }
   };
 
-  $('#prof-tabs').addEventListener('click', e => {
+  q('#prof-tabs').addEventListener('click', e => {
     const b = e.target.closest('button[data-tab]');
     if (b && b.dataset.tab !== activeTab) loadTab(b.dataset.tab);
   });
   loadTab('grid');
 }
 
-async function viewFollowList(t, username, which) {
-  paint(t, spinner());
+async function viewFollowList(ctx, username, which) {
+  paint(ctx, spinner());
   const prof = await api.getProfile(username);
-  if (!prof) return paint(t, '<div class="empty"><h3>User not found</h3></div>');
+  if (!ctx.isAlive()) return;
+  if (!prof) return paint(ctx, '<div class="empty"><h3>User not found</h3></div>');
   const me = api.currentUser();
   const isMyFollowers = which === 'followers' && me.id === prof.id;
   const list = which === 'followers' ? await api.getFollowers(prof.id) : await api.getFollowing(prof.id);
-  if (!paint(t, `<h2 class="page-title">${which === 'followers' ? 'Followers' : 'Following'}</h2>
+  if (!paint(ctx, `<h2 class="page-title">${which === 'followers' ? 'Followers' : 'Following'}</h2>
     <div class="list" id="follow-list">${list.length
       ? list.map(u => userRow(u, { showFollow: !isMyFollowers, removeBtn: isMyFollowers })).join('')
       : `<div class="empty small"><p>${which === 'followers' ? 'No followers yet.' : 'Not following anyone yet.'}</p></div>`}</div>`)) return;
-  wireInlineFollows($('#follow-list'));
+  wireInlineFollows(ctx.$('#follow-list'));
 }
 
 // ---------------------------------------------------------------
-// Activity: Your Notifications + Follow Requests (Private — no mutual spying!)
+// Activity: Your Notifications + Follow Requests (Preloaded on boot!)
 // ---------------------------------------------------------------
-async function viewActivity(t) {
-  paint(t, spinner());
-  const [items, reqs] = await Promise.all([api.getActivity(), api.getFollowRequests()]);
-  if (t !== current) return;
-  try { localStorage.setItem(seenKey(), items[0]?.created_at || new Date().toISOString()); } catch {}
-  $('#activity-dot').hidden = reqs.length === 0;
+async function viewActivity(ctx) {
+  let latestTs = null;
+  let lastReqCount = 0;
+  let lastSig = '';
 
-  const reqBanner = reqs.length ? `
-    <a class="req-banner" href="#/requests">
-      <span class="req-count">${reqs.length}</span>
-      <span>Follow Requests</span>
-      <span class="muted">Approve or ignore ›</span>
-    </a>` : '';
+  const renderActivity = (items, reqs) => {
+    latestTs = items[0]?.created_at || new Date().toISOString();
+    lastReqCount = reqs.length;
+    if (ctx.isVisible()) {
+      try { localStorage.setItem(seenKey(), latestTs); } catch {}
+      $('#activity-dot').hidden = reqs.length === 0;
+    }
 
-  const row = i => {
-    const who = userLink(i.user);
-    const text = i.type === 'like' ? `${who} liked your post.`
-      : i.type === 'comment' ? `${who} commented: ${richText(i.body)}`
-      : i.type === 'tag' ? `${who} tagged you in a photo.`
-      : `${who} started following you.`;
-    const right = i.post
-      ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
-      : '';
-    return `<div class="activity-row">
-      <a href="#/u/${esc(i.user.username)}">${avatar(i.user, 36)}</a>
-      <p>${text} <span class="ago">${timeAgo(i.created_at)}</span></p>${right}</div>`;
+    const reqBanner = reqs.length ? `
+      <a class="req-banner" href="#/requests">
+        <span class="req-count">${reqs.length}</span>
+        <span>Follow Requests</span>
+        <span class="muted">Approve or ignore ›</span>
+      </a>` : '';
+
+    const row = i => {
+      const who = userLink(i.user);
+      const text = i.type === 'like' ? `${who} liked your post.`
+        : i.type === 'comment' ? `${who} commented: ${richText(i.body)}`
+        : i.type === 'tag' ? `${who} tagged you in a photo.`
+        : `${who} started following you.`;
+      const right = i.post
+        ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
+        : '';
+      return `<div class="activity-row">
+        <a href="#/u/${esc(i.user.username)}">${avatar(i.user, 36)}</a>
+        <p>${text} <span class="ago">${timeAgo(i.created_at)}</span></p>${right}</div>`;
+    };
+
+    paint(ctx, `${reqBanner}<div class="list">${items.length ? items.map(row).join('')
+      : '<div class="empty small"><p>When people like, comment, tag you, or follow you, it’ll appear here.</p></div>'}</div>`);
   };
 
-  paint(t, `${reqBanner}<div class="list">${items.length ? items.map(row).join('')
-    : '<div class="empty small"><p>When people like, comment, tag you, or follow you, it’ll appear here.</p></div>'}</div>`);
+  const load = async (silent = false) => {
+    if (!silent && !lastSig) paint(ctx, spinner());
+    const [items, reqs] = await Promise.all([api.getActivity(), api.getFollowRequests()]);
+    if (!ctx.isAlive()) return;
+    const sig = `${reqs.length}|${items.map(i => `${i.type}:${i.created_at}`).join(',')}`;
+    if (!silent || sig !== lastSig) {
+      lastSig = sig;
+      renderActivity(items, reqs);
+    } else if (ctx.isVisible() && latestTs) {
+      try { localStorage.setItem(seenKey(), latestTs); } catch {}
+      $('#activity-dot').hidden = lastReqCount === 0;
+    }
+  };
+
+  ctx.onActivate = () => {
+    if (latestTs) {
+      try { localStorage.setItem(seenKey(), latestTs); } catch {}
+      $('#activity-dot').hidden = lastReqCount === 0;
+    }
+    load(true).catch(() => {});
+  };
+  ctx.refresh = () => load(true);
+  await load(false);
 }
 
-async function viewFollowRequests(t) {
-  paint(t, spinner());
+async function viewFollowRequests(ctx) {
+  paint(ctx, spinner());
   const reqs = await api.getFollowRequests();
-  if (!paint(t, `<h2 class="page-title">Follow Requests</h2>
+  if (!paint(ctx, `<h2 class="page-title">Follow Requests</h2>
     <div class="list" id="req-list">${reqs.length ? reqs.map(r => `
       <div class="user-row" data-uid="${esc(r.user.id)}">
         <a class="user-row-main" href="#/u/${esc(r.user.username)}">
@@ -3051,41 +3515,34 @@ async function viewFollowRequests(t) {
       </div>`).join('')
       : '<div class="empty small"><p>No pending follow requests.</p></div>'}</div>`)) return;
 
-  $('#req-list').addEventListener('click', async e => {
+  ctx.$('#req-list').addEventListener('click', async e => {
     const app = e.target.closest('[data-approve]');
     const dec = e.target.closest('[data-decline]');
     if (app) {
-      try { await api.approveFollowRequest(app.dataset.approve); app.closest('.user-row').remove(); toast('Approved!'); }
+      try { await api.approveFollowRequest(app.dataset.approve); app.closest('.user-row').remove(); refreshTab(3); refreshTab(4); toast('Approved!'); }
       catch (err) { toast(err.message); }
     } else if (dec) {
-      try { await api.declineFollowRequest(dec.dataset.decline); dec.closest('.user-row').remove(); toast('Removed'); }
+      try { await api.declineFollowRequest(dec.dataset.decline); dec.closest('.user-row').remove(); refreshTab(3); toast('Removed'); }
       catch (err) { toast(err.message); }
     }
   });
 }
 
 // ---------------------------------------------------------------
-// Direct Messages (Retrogram Direct — Live Realtime + Native iOS Keyboard)
+// Direct Messages (Retrogram Direct — 0ms Preloaded Inbox + Live Realtime)
 // ---------------------------------------------------------------
-async function viewDirectInbox(t) {
-  setTopAction('+ New', () => {
+async function viewDirectInbox(ctx) {
+  const q = ctx.$;
+  ctx.setTopAction('+ New', () => {
     openSheet('Retrogram Direct', [
       { label: 'New Direct Message', onClick: () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`), { mutualsOnly: true }) },
       { label: 'New Group Chat', onClick: openCreateGroupModal },
     ]);
   });
-  paint(t, spinner());
   const me = api.currentUser();
 
-  const drawInbox = async () => {
-    const [inbox, groups, notes] = await Promise.all([
-      api.getDirectInbox(),
-      api.getGroupInbox().catch(() => []),
-      api.getNotes().catch(() => []),
-    ]);
-    if (t !== current) return;
-    checkDirectBadge();
-
+  const renderInboxData = ({ inbox, groups, notes }) => {
+    if (!ctx.isAlive()) return;
     const myNote = notes.find(n => n.user_id === me.id) || null;
     const friendNotes = notes.filter(n => n.user_id !== me.id);
     const notesHtml = `<div class="notes-tray" id="notes-tray">
@@ -3107,7 +3564,7 @@ async function viewDirectInbox(t) {
       ...inbox.map(c => ({ kind: 'dm', ts: c.last.created_at, data: c })),
     ].sort((a, b) => b.ts.localeCompare(a.ts));
 
-    paint(t, `
+    paint(ctx, `
       ${notesHtml}
       <h2 class="page-title">Messages & Groups</h2>
       <div class="list">${combined.length ? combined.map(item => {
@@ -3143,21 +3600,35 @@ async function viewDirectInbox(t) {
           </p>
         </div>`}</div>`);
 
-    $('#my-note-btn')?.addEventListener('click', () => openNoteModal(myNote, drawInbox));
-    $('#notes-tray')?.addEventListener('click', e => {
+    q('#my-note-btn')?.addEventListener('click', () => openNoteModal(myNote, drawInbox));
+    q('#notes-tray')?.addEventListener('click', e => {
       const b = e.target.closest('[data-note-uid]');
       if (b) go(`/direct/${b.dataset.noteUid}`);
     });
-    $('#start-dm')?.addEventListener('click', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`), { mutualsOnly: true }));
-    $('#start-grp')?.addEventListener('click', openCreateGroupModal);
+    q('#start-dm')?.addEventListener('click', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`), { mutualsOnly: true }));
+    q('#start-grp')?.addEventListener('click', openCreateGroupModal);
   };
 
-  await drawInbox();
-  if (t !== current) return;
+  const drawInbox = async () => {
+    const fresh = await preloadDirectInbox();
+    if (!ctx.isAlive() || !fresh) return;
+    checkDirectBadge();
+    renderInboxData(fresh);
+  };
 
-  const unsub = api.subscribeDirect(() => { if (t === current) drawInbox().catch(() => {}); });
-  const iv = setInterval(() => { if (t === current && !document.hidden) drawInbox().catch(() => {}); }, 6000);
-  setCleanup(() => { unsub(); clearInterval(iv); });
+  // Paint INSTANTLY from preloaded Direct cache (0ms, zero spinner!), then sync quietly
+  if (directInboxCache) {
+    renderInboxData(directInboxCache);
+    drawInbox().catch(() => {});
+  } else {
+    paint(ctx, spinner());
+    await drawInbox();
+  }
+  if (!ctx.isAlive()) return;
+
+  const unsub = api.subscribeDirect(() => { if (ctx.isAlive()) drawInbox().catch(() => {}); });
+  const iv = setInterval(() => { if (ctx.isAlive() && !document.hidden) drawInbox().catch(() => {}); }, 6000);
+  ctx.setCleanup(() => { unsub(); clearInterval(iv); });
 }
 
 const DM_TAIL_SVG = '<svg class="dm-tail" viewBox="0 0 15 14" aria-hidden="true"><path class="tail-fill" d="M0 3.2 L6.6 3.2 C6.8 8.2 9.2 11.4 14.2 12.6 C8.4 13.4 4.2 12.6 0 10.8 Z"/><path class="tail-stroke" d="M6.8 4.4 C7.1 8.6 9.4 11.5 14.2 12.6 C8.6 13.4 4.5 12.6 0.8 11.2" fill="none" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round"/></svg>';
@@ -3245,22 +3716,12 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, isMut
   return parts.join('');
 }
 
-// iMessage-style chat gestures:
-// - Swipe RIGHT on chat background (or from left edge) to smoothly slide & exit back to Direct!
+// iMessage-style chat gestures wired directly into the 30% Parallax Stack:
+// - Swipe RIGHT on chat background (or left edge) slides thread smoothly over live Direct Inbox!
 // - Swipe RIGHT directly on a message bubble to quick-reply!
 // - Swipe LEFT anywhere in chat to reveal exact timestamps!
-function bindChatGestures(msgsEl, { threadEl = null, getMessage, onQuickReply, onExit = null }) {
+function bindChatGestures(msgsEl, { getMessage, onQuickReply }) {
   let sx = 0, sy = 0, t0 = 0, mode = null, activeRow = null, touchedBubble = null, lastDx = 0, ticked = false;
-  const pill = () => $('.edge-back-pill');
-  const setPill = (pct, animate = false) => {
-    const p = pill();
-    if (!p) return;
-    const sp = p.querySelector('span');
-    if (sp && pct > 0) sp.textContent = 'Back';
-    p.style.transition = animate ? 'transform .2s cubic-bezier(.22,1,.36,1), opacity .18s' : 'none';
-    p.style.opacity = String(pct);
-    p.style.transform = `translate(${Math.round(-100 + pct * 100)}%, -50%)`;
-  };
 
   msgsEl.addEventListener('touchstart', e => {
     if (e.touches.length !== 1 || !$modal.hidden) return;
@@ -3279,22 +3740,20 @@ function bindChatGestures(msgsEl, { threadEl = null, getMessage, onQuickReply, o
     const dx = e.touches[0].clientX - sx;
     const dy = e.touches[0].clientY - sy;
     if (!mode) {
-      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { sx = sy = 0; return; }
-      if (Math.abs(dx) > 10) {
-        if (dx < 0) {
-          mode = 'times';
-          msgsEl.classList.add('reveal-times');
-          msgsEl.querySelectorAll('.dm-row-msg').forEach(r => { r.style.transition = 'none'; });
-        } else if (touchedBubble && sx > 28 && activeRow) {
-          mode = 'reply';
-          activeRow.style.transition = 'none';
-        } else if (threadEl && onExit) {
-          mode = 'exit';
-          threadEl.classList.add('swiping-exit');
-          threadEl.style.transition = 'none';
-        }
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dy) >= Math.abs(dx) * 0.9) { sx = sy = 0; return; }
+      if (dx < 0) {
+        mode = 'times';
+        msgsEl.classList.add('reveal-times');
+        msgsEl.querySelectorAll('.dm-row-msg').forEach(r => { r.style.transition = 'none'; });
+      } else if (touchedBubble && sx > 28 && activeRow) {
+        mode = 'reply';
+        activeRow.style.transition = 'none';
+      } else if (beginPopDrag()) {
+        mode = 'exit';
+      } else {
+        sx = sy = 0; return;
       }
-      if (!mode) return;
     }
     lastDx = dx;
     if (mode === 'times') {
@@ -3307,12 +3766,9 @@ function bindChatGestures(msgsEl, { threadEl = null, getMessage, onQuickReply, o
       activeRow.style.transform = `translateX(${shift}px)`;
       activeRow.classList.toggle('swiping-reply', shift >= 24);
       if (shift >= 42 && !ticked) { ticked = true; haptic('light'); }
-    } else if (mode === 'exit' && threadEl) {
+    } else if (mode === 'exit') {
       e.preventDefault();
-      const shift = Math.max(0, dx);
-      threadEl.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
-      setPill(Math.min(1, shift / 90), false);
-      if (shift >= 88 && !ticked) { ticked = true; haptic('light'); }
+      updatePopDrag(dx);
     }
   }, { passive: false });
 
@@ -3332,20 +3788,9 @@ function bindChatGestures(msgsEl, { threadEl = null, getMessage, onQuickReply, o
         const msg = getMessage(activeRow.dataset.rmid);
         if (msg) onQuickReply(msg);
       }
-    } else if (mode === 'exit' && threadEl) {
-      setPill(0, true);
-      const vx = lastDx / dt;
-      if (lastDx >= 88 || (vx > 0.5 && lastDx > 40)) {
-        if (!ticked) haptic('light');
-        navDir = 'prev';
-        threadEl.style.transition = 'transform .2s cubic-bezier(.32, .72, 0, 1)';
-        threadEl.style.transform = 'translate3d(100%, 0, 0)';
-        setTimeout(() => { onExit?.(); }, 185);
-      } else {
-        threadEl.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
-        threadEl.style.transform = '';
-        setTimeout(() => threadEl.classList.remove('swiping-exit'), 240);
-      }
+    } else if (mode === 'exit') {
+      swipeJustEndedAt = Date.now();
+      endPopDrag(lastDx, Math.max(0, lastDx) / dt);
     }
     sx = sy = 0; mode = null; activeRow = null; touchedBubble = null;
   };
@@ -3353,20 +3798,18 @@ function bindChatGestures(msgsEl, { threadEl = null, getMessage, onQuickReply, o
   msgsEl.addEventListener('touchcancel', end, { passive: true });
 }
 
-async function viewDirectThread(t, otherUserId) {
-  document.body.classList.add('dm-screen');
-  paint(t, spinner());
+async function viewDirectThread(ctx, otherUserId) {
+  const q = ctx.$;
+  paint(ctx, spinner());
   const data = await api.getDirectThread(otherUserId);
-  if (t !== current) return;
+  if (!ctx.isAlive()) return;
   const { peer, isMutual = true } = data;
   let messages = data.messages;
   if (!peer) {
-    document.body.classList.remove('dm-screen');
-    return paint(t, '<div class="empty"><h3>User not found</h3></div>');
+    return paint(ctx, '<div class="empty"><h3>User not found</h3></div>');
   }
-  $('#top-title').innerHTML = `<a class="top-peer" href="#/u/${esc(peer.username)}">${avatar(peer, 26)}<span>${esc(peer.username)}</span>${vbadge(peer)}</a>`;
-  hydrateCachedImages($('.topbar'));
-  setTopAction('Profile', () => go(`/u/${peer.username}`));
+  ctx.setTitle(`<a class="top-peer" href="#/u/${esc(peer.username)}">${avatar(peer, 26)}<span>${esc(peer.username)}</span>${vbadge(peer)}</a>`);
+  ctx.setTopAction('Profile', () => go(`/u/${peer.username}`));
   checkDirectBadge();
   const me = api.currentUser();
 
@@ -3375,7 +3818,7 @@ async function viewDirectThread(t, otherUserId) {
   const renderAllMsgs = (list, newestId = null) =>
     buildChatMessagesHtml(list, { meId: me.id, peer, isGroup: false, isMutual, showSeen: true, typing: peerTyping, newestId });
 
-  if (!paint(t, `
+  if (!paint(ctx, `
     <div class="dm-thread" id="dm-thread">
       <div class="dm-msgs" id="dm-msgs">${renderAllMsgs(messages)}</div>
       <div class="dm-reply-bar" id="dm-reply-bar" hidden>
@@ -3392,26 +3835,24 @@ async function viewDirectThread(t, otherUserId) {
         <div class="dm-locked-bar">Follow each other (mutuals) to send Direct messages.</div>`}
     </div>`)) return;
 
-  const msgsEl = $('#dm-msgs');
-  const inp = $('#dm-input');
-  const sendBtn = $('#dm-send');
+  const msgsEl = q('#dm-msgs');
+  const inp = q('#dm-input');
+  const sendBtn = q('#dm-send');
   const setReply = msg => {
     if (!isMutual || !inp) return;
     replyTo = msg || null;
-    const bar = $('#dm-reply-bar');
+    const bar = q('#dm-reply-bar');
     if (!bar) return;
     bar.hidden = !replyTo;
     if (replyTo) {
-      $('#dm-reply-txt').textContent = `Replying to: ${replyTo.body || (replyTo.image_url ? '📷 Photo' : 'Shared post')}`;
+      q('#dm-reply-txt').textContent = `Replying to: ${replyTo.body || (replyTo.image_url ? '📷 Photo' : 'Shared post')}`;
       inp.focus();
     }
   };
-  $('#dm-reply-x')?.addEventListener('click', () => setReply(null));
+  q('#dm-reply-x')?.addEventListener('click', () => setReply(null));
   bindChatGestures(msgsEl, {
-    threadEl: $('#dm-thread'),
     getMessage: mid => messages.find(x => x.id === mid),
     onQuickReply: msg => setReply(msg),
-    onExit: () => (history.length > 1 ? history.back() : go('/direct')),
   });
   const scrollEnd = (smooth = false) => {
     if (!msgsEl) return;
@@ -3422,7 +3863,7 @@ async function viewDirectThread(t, otherUserId) {
   // Keep top bar rock-solid and composer riding smoothly right above the iPhone keyboard!
   const syncViewport = () => {
     const vv = window.visualViewport;
-    if (!vv) return;
+    if (!vv || !ctx.isVisible()) return;
     document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
     const kbOpen = window.innerHeight - vv.height > 110;
     document.documentElement.style.setProperty('--kb-safe-bottom', kbOpen ? '0px' : 'var(--safe-bottom)');
@@ -3441,11 +3882,11 @@ async function viewDirectThread(t, otherUserId) {
   // Live sync helper (used by both Realtime push & fallback poll)
   let syncing = false;
   const syncThread = async () => {
-    if (syncing || t !== current) return;
+    if (syncing || !ctx.isAlive()) return;
     syncing = true;
     try {
       const fresh = await api.getDirectThread(otherUserId);
-      if (t !== current) return;
+      if (!ctx.isAlive()) return;
       const oldLastId = messages[messages.length - 1]?.id;
       const newLastId = fresh.messages[fresh.messages.length - 1]?.id;
       const oldSeen = !!messages[messages.length - 1]?.read_at;
@@ -3467,7 +3908,7 @@ async function viewDirectThread(t, otherUserId) {
   // Live typing indicator via Supabase Realtime Broadcast (zero DB writes!)
   let typingHideTimer = 0;
   const typingHub = api.subscribeDirectTyping(otherUserId, () => {
-    if (t !== current) return;
+    if (!ctx.isAlive()) return;
     if (!peerTyping) {
       peerTyping = true;
       msgsEl.innerHTML = renderAllMsgs(messages);
@@ -3475,7 +3916,7 @@ async function viewDirectThread(t, otherUserId) {
     }
     clearTimeout(typingHideTimer);
     typingHideTimer = setTimeout(() => {
-      if (t !== current) return;
+      if (!ctx.isAlive()) return;
       peerTyping = false;
       msgsEl.innerHTML = renderAllMsgs(messages);
     }, 3200);
@@ -3570,7 +4011,7 @@ async function viewDirectThread(t, otherUserId) {
   const onVis = () => { if (!document.hidden) syncThread(); };
   document.addEventListener('visibilitychange', onVis);
 
-  setCleanup(() => {
+  ctx.setCleanup(() => {
     unsub();
     typingHub.unsubscribe();
     clearTimeout(typingHideTimer);
@@ -3581,7 +4022,7 @@ async function viewDirectThread(t, otherUserId) {
   });
 
   let sending = false;
-  $('#dm-form')?.addEventListener('submit', async e => {
+  q('#dm-form')?.addEventListener('submit', async e => {
     e.preventDefault();
     if (sending) return;
     const body = inp.value.trim();
@@ -3605,7 +4046,7 @@ async function viewDirectThread(t, otherUserId) {
     inp.focus({ preventScroll: true });
   });
 
-  $('#dm-photo')?.addEventListener('change', e => {
+  q('#dm-photo')?.addEventListener('change', e => {
     const f = e.target.files[0];
     e.target.value = '';
     if (!f) return;
@@ -3625,21 +4066,20 @@ async function viewDirectThread(t, otherUserId) {
 // ---------------------------------------------------------------
 // Group Chat Thread (Live Realtime + Quoted Replies + Emoji Reactions)
 // ---------------------------------------------------------------
-async function viewGroupThread(t, groupId) {
-  document.body.classList.add('dm-screen');
-  paint(t, spinner());
+async function viewGroupThread(ctx, groupId) {
+  const q = ctx.$;
+  paint(ctx, spinner());
   const data = await api.getGroupThread(groupId);
-  if (t !== current) return;
+  if (!ctx.isAlive()) return;
   const { group, members } = data;
   let messages = data.messages;
   if (!group) {
-    document.body.classList.remove('dm-screen');
-    return paint(t, '<div class="empty"><h3>Group not found</h3></div>');
+    return paint(ctx, '<div class="empty"><h3>Group not found</h3></div>');
   }
-  $('#top-title').textContent = group.name;
+  ctx.setTitle(esc(group.name));
   const me = api.currentUser();
 
-  setTopAction('Info', () => {
+  ctx.setTopAction('Info', () => {
     const card = openModalCard(`
       <h3>${esc(group.name)}</h3>
       <p class="modal-sub">${plural(members.length, 'member')}</p>
@@ -3663,7 +4103,7 @@ async function viewGroupThread(t, groupId) {
   const renderAll = (list, newestId = null) =>
     buildChatMessagesHtml(list, { meId: me.id, isGroup: true, showSeen: false, typing: false, newestId });
 
-  if (!paint(t, `
+  if (!paint(ctx, `
     <div class="dm-thread" id="grp-thread">
       <div class="dm-msgs" id="grp-msgs">${renderAll(messages)}</div>
       <div class="dm-reply-bar" id="grp-reply-bar" hidden>
@@ -3677,26 +4117,24 @@ async function viewGroupThread(t, groupId) {
       </form>
     </div>`)) return;
 
-  const msgsEl = $('#grp-msgs'), inp = $('#grp-input'), sendBtn = $('#grp-send');
+  const msgsEl = q('#grp-msgs'), inp = q('#grp-input'), sendBtn = q('#grp-send');
   const scrollEnd = (smooth = false) => msgsEl?.scrollTo({ top: msgsEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   scrollEnd();
 
   const setReply = msg => {
     replyTo = msg || null;
-    const bar = $('#grp-reply-bar');
+    const bar = q('#grp-reply-bar');
     if (!bar) return;
     bar.hidden = !replyTo;
     if (replyTo) {
-      $('#grp-reply-txt').textContent = `Replying to @${replyTo.sender?.username || 'member'}: ${replyTo.body || '📷 Photo'}`;
+      q('#grp-reply-txt').textContent = `Replying to @${replyTo.sender?.username || 'member'}: ${replyTo.body || '📷 Photo'}`;
       inp.focus();
     }
   };
-  $('#grp-reply-x')?.addEventListener('click', () => setReply(null));
+  q('#grp-reply-x')?.addEventListener('click', () => setReply(null));
   bindChatGestures(msgsEl, {
-    threadEl: $('#grp-thread'),
     getMessage: mid => messages.find(x => x.id === mid),
     onQuickReply: msg => setReply(msg),
-    onExit: () => (history.length > 1 ? history.back() : go('/direct')),
   });
   const syncSendDim = () => sendBtn.classList.toggle('dim', !inp.value.trim());
   inp.addEventListener('input', syncSendDim);
@@ -3704,7 +4142,7 @@ async function viewGroupThread(t, groupId) {
 
   const syncViewport = () => {
     const vv = window.visualViewport;
-    if (!vv) return;
+    if (!vv || !ctx.isVisible()) return;
     document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
     const kbOpen = window.innerHeight - vv.height > 110;
     document.documentElement.style.setProperty('--kb-safe-bottom', kbOpen ? '0px' : 'var(--safe-bottom)');
@@ -3751,22 +4189,22 @@ async function viewGroupThread(t, groupId) {
   });
 
   const syncGroup = async () => {
-    if (t !== current) return;
+    if (!ctx.isAlive()) return;
     try {
       const fresh = await api.getGroupThread(groupId);
-      if (t !== current) return;
+      if (!ctx.isAlive()) return;
       messages = fresh.messages;
       msgsEl.innerHTML = renderAll(messages);
     } catch {}
   };
   const unsub = api.subscribeGroup(groupId, syncGroup);
   const poll = setInterval(() => { if (!document.hidden) syncGroup(); }, 5000);
-  setCleanup(() => {
+  ctx.setCleanup(() => {
     unsub(); clearInterval(poll);
     window.visualViewport?.removeEventListener('resize', syncViewport);
   });
 
-  $('#grp-form').addEventListener('submit', async e => {
+  q('#grp-form').addEventListener('submit', async e => {
     e.preventDefault();
     const body = inp.value.trim();
     if (!body) return;
@@ -3781,7 +4219,7 @@ async function viewGroupThread(t, groupId) {
     inp.focus({ preventScroll: true });
   });
 
-  $('#grp-photo').addEventListener('change', e => {
+  q('#grp-photo').addEventListener('change', e => {
     const f = e.target.files[0];
     e.target.value = '';
     if (!f) return;
@@ -3800,15 +4238,16 @@ async function viewGroupThread(t, groupId) {
 // ---------------------------------------------------------------
 // Explore (People / Tags / Places Search + Suggested Users + Grid)
 // ---------------------------------------------------------------
-async function viewExplore(t) {
-  paint(t, gridSkeleton());
+async function viewExplore(ctx) {
+  const q = ctx.$;
+  paint(ctx, gridSkeleton());
   const PAGE = 24;
   const REC_KEY = 'retrogram-recent-searches';
   const getRecents = () => { try { return JSON.parse(localStorage.getItem(REC_KEY) || '[]'); } catch { return []; } };
-  const saveRecent = q => {
-    if (!q || q.length < 2) return;
+  const saveRecent = val => {
+    if (!val || val.length < 2) return;
     try {
-      const next = [q, ...getRecents().filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 8);
+      const next = [val, ...getRecents().filter(x => x.toLowerCase() !== val.toLowerCase())].slice(0, 8);
       localStorage.setItem(REC_KEY, JSON.stringify(next));
     } catch {}
   };
@@ -3818,6 +4257,8 @@ async function viewExplore(t) {
     api.getSuggestedUsers(8).catch(() => []),
     api.searchHashtags('').catch(() => []),
   ]);
+  if (!ctx.isAlive()) return;
+  prefetchUrls(posts.slice(0, 12).map(p => p.image_url).filter(Boolean));
   let searchMode = 'people';
   let hasMore = posts.length === PAGE;
 
@@ -3826,11 +4267,11 @@ async function viewExplore(t) {
     if (!list.length) return '';
     return `<div class="recent-bar" id="recent-bar">
       <div class="recent-head"><span>Recent Searches</span><button type="button" class="link-btn" id="clear-recents" style="font-size:11px">Clear</button></div>
-      <div class="recent-chips">${list.map(q => `<button type="button" class="recent-chip" data-rq="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+      <div class="recent-chips">${list.map(x => `<button type="button" class="recent-chip" data-rq="${esc(x)}">${esc(x)}</button>`).join('')}</div>
     </div>`;
   };
 
-  if (!paint(t, `
+  if (!paint(ctx, `
     <div class="search search-wrap">
       <input id="search" type="search" placeholder="Search people, posts, #tags, or places…" autocomplete="off">
       <button type="button" class="search-clear" id="search-clear" hidden aria-label="Clear search">×</button>
@@ -3871,12 +4312,12 @@ async function viewExplore(t) {
       ${hasMore ? '<div class="load-more-wrap"><button class="btn" id="exp-more">Load more</button></div>' : ''}
     </div>`)) return;
 
-  $('#exp-invite')?.addEventListener('click', openInviteFriendsModal);
-  if ($('#suggest-strip')) wireInlineFollows($('#suggest-strip'));
+  q('#exp-invite')?.addEventListener('click', openInviteFriendsModal);
+  if (q('#suggest-strip')) wireInlineFollows(q('#suggest-strip'));
 
-  const input = $('#search'), clearBtn = $('#search-clear'), tabs = $('#search-tabs'), results = $('#results'), browse = $('#explore-browse');
-  $('#clear-recents')?.addEventListener('click', () => { localStorage.removeItem(REC_KEY); $('#recent-bar')?.remove(); });
-  $('#recent-bar')?.addEventListener('click', e => {
+  const input = q('#search'), clearBtn = q('#search-clear'), tabs = q('#search-tabs'), results = q('#results'), browse = q('#explore-browse');
+  q('#clear-recents')?.addEventListener('click', () => { localStorage.removeItem(REC_KEY); q('#recent-bar')?.remove(); });
+  q('#recent-bar')?.addEventListener('click', e => {
     const b = e.target.closest('[data-rq]');
     if (!b) return;
     input.value = b.dataset.rq;
@@ -3887,33 +4328,33 @@ async function viewExplore(t) {
     input.value = ''; clearBtn.hidden = true; tabs.hidden = true; results.hidden = true; browse.hidden = false; input.focus();
   });
   const runSearch = async () => {
-    const q = input.value.trim();
-    clearBtn.hidden = !q;
-    if (!q) { tabs.hidden = true; results.hidden = true; browse.hidden = false; return; }
-    saveRecent(q);
+    const term = input.value.trim();
+    clearBtn.hidden = !term;
+    if (!term) { tabs.hidden = true; results.hidden = true; browse.hidden = false; return; }
+    saveRecent(term);
     tabs.hidden = false; results.hidden = false; browse.hidden = true;
     results.innerHTML = spinner();
     if (searchMode === 'people') {
-      const users = await api.searchUsers(q);
-      if (input.value.trim() !== q) return;
+      const users = await api.searchUsers(term);
+      if (input.value.trim() !== term) return;
       results.innerHTML = users.length ? users.map(u => userRow(u)).join('') : '<div class="empty small"><p>No matching people.</p></div>';
       hydrateCachedImages(results);
     } else if (searchMode === 'posts') {
-      const found = await api.searchPosts(q);
-      if (input.value.trim() !== q) return;
+      const found = await api.searchPosts(term);
+      if (input.value.trim() !== term) return;
       results.innerHTML = found.length ? grid(found) : '<div class="empty small"><p>No matching captions found.</p></div>';
       hydrateCachedImages(results);
     } else if (searchMode === 'tags') {
-      const tags = await api.searchHashtags(q);
-      if (input.value.trim() !== q) return;
+      const tags = await api.searchHashtags(term);
+      if (input.value.trim() !== term) return;
       results.innerHTML = tags.length ? tags.map(x => `
         <a class="topic-row" href="#/tag/${encodeURIComponent(x.tag)}">
           <span class="topic-icon">#</span>
           <span><b>#${esc(x.tag)}</b><small>${plural(x.count, 'post')}</small></span>
         </a>`).join('') : '<div class="empty small"><p>No matching hashtags.</p></div>';
     } else {
-      const locs = await api.searchLocations(q);
-      if (input.value.trim() !== q) return;
+      const locs = await api.searchLocations(term);
+      if (input.value.trim() !== term) return;
       results.innerHTML = locs.length ? locs.map(x => `
         <a class="topic-row" href="#/loc/${encodeURIComponent(x.location)}">
           <span class="topic-icon">${ICON.pin}</span>
@@ -3941,15 +4382,16 @@ async function viewExplore(t) {
     runSearch();
   });
 
-  $('#exp-more')?.addEventListener('click', async e => {
+  q('#exp-more')?.addEventListener('click', async e => {
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = 'Loading…';
     const last = posts[posts.length - 1];
     const more = await api.getExplore({ before: last?.created_at, limit: PAGE });
     if (more.length) {
       posts.push(...more);
-      $('#explore-grid .grid')?.insertAdjacentHTML('beforeend', more.map(p =>
-        `<a href="#/p/${esc(p.id)}"><img src="${esc(p.image_url)}" alt="" loading="lazy">${p.media_type === 'video' ? `<span class="grid-vid">${ICON.play}</span>` : ''}</a>`).join(''));
+      q('#explore-grid .grid')?.insertAdjacentHTML('beforeend', more.map(p =>
+        `<a href="#/p/${esc(p.id)}"><img ${csrcAttr(p.image_url)} alt="" loading="lazy">${p.media_type === 'video' ? `<span class="grid-vid">${ICON.play}</span>` : ''}</a>`).join(''));
+      hydrateCachedImages(q('#explore-grid'));
     }
     hasMore = more.length === PAGE;
     if (!hasMore) btn.parentElement.remove();
@@ -4494,7 +4936,7 @@ async function viewNew(t) {
   // Silently fetch approximate nearby city (no GPS prompt) so suggestions match the user's real area immediately!
   if (!cachedNearbyPlaces) {
     detectUserLocations({ askGps: false }).then(places => {
-      if (t === current && places.length) renderLocChips(places);
+      if (t.isAlive() && places.length) renderLocChips(places);
     }).catch(() => {});
   }
 
@@ -4503,7 +4945,7 @@ async function viewNew(t) {
       const btn = $('#loc-detect');
       if (btn) { btn.disabled = true; btn.textContent = '📍 Locating…'; }
       const places = await detectUserLocations({ askGps: true });
-      if (t !== current) return;
+      if (!t.isAlive()) return;
       renderLocChips(places);
       if (places.length) {
         $('#location').value = places[0];
@@ -4591,6 +5033,9 @@ async function viewNew(t) {
       if (locVal) saveRecentLocation(locVal);
       haptic('success');
       toast('Shared!');
+      refreshTab(0);
+      refreshTab(4);
+      refreshTab(2);
       go(`/p/${id}`);
     } catch (err) {
       toast(err.message);
@@ -4737,7 +5182,8 @@ async function viewEdit(t) {
       });
       haptic('success');
       toast('Profile saved');
-      go(`/u/${updated.username}`);
+      refreshTab(4);
+      commitPopAnimated({ syncHistory: true });
     } catch (err) { toast(err.message); btn.disabled = false; }
   });
 
@@ -4988,7 +5434,7 @@ async function viewSignup(t) {
         email, password: $('#password').value, username, fullName: $('#full-name').value.trim(),
       });
       if (res.needsConfirm) {
-        paint(current, authShell(`<div class="auth-form"><p class="confirm">
+        paint(t, authShell(`<div class="auth-form"><p class="confirm">
           Almost done! We sent a link to <b>${esc(email)}</b>. Click it to confirm your account, then log in.</p>
           <a class="btn primary auth-btn" href="#/login">Back to log in</a></div>`));
       } else if (location.hash !== '#/') go('/');
@@ -5008,41 +5454,22 @@ async function viewSignup(t) {
   const verEl = $('#ver-tag');
   if (verEl) verEl.textContent = APP_VERSION;
   $('#back-btn').addEventListener('click', () => {
-    navDir = 'prev';
-    if (history.length > 1) history.back();
-    else go('/', 'prev');
+    if (navStack.length) commitPopAnimated({ syncHistory: true });
+    else go('/');
   });
   $('#top-action').addEventListener('click', () => { if (topActionHandler) topActionHandler(); });
-  // Tap top leather bar to smoothly scroll to top (classic iOS behavior!)
+  // Tap top leather bar to smoothly scroll the active screen to top (classic iOS behavior!)
   $('.topbar')?.addEventListener('click', e => {
     if (e.target.closest('button, a')) return;
-    if (window.scrollY > 10) { haptic('light'); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    const sc = activeScrollEl();
+    if (sc && sc.scrollTop > 10) { haptic('light'); sc.scrollTo({ top: 0, behavior: 'smooth' }); }
   });
 
-  // Instagram-style Full-Screen Interactive Swipe Navigation:
-  // 1. On any pushed sub-screen (with Back): swipe left-to-right ANYWHERE to pop back 1 layer!
-  // 2. On main tabs (Home ↔ Explore ↔ Share ↔ Activity ↔ Profile): swipe right-to-left for next screen
-  //    and left-to-right for previous screen, with live tracking + smooth directional animation!
-  const edgePill = document.createElement('div');
-  edgePill.className = 'edge-back-pill';
-  edgePill.innerHTML = `${ICON.chevLeft}<span>Back</span>`;
-  document.body.appendChild(edgePill);
-
-  const edgeNext = document.createElement('div');
-  edgeNext.className = 'edge-next-pill';
-  edgeNext.innerHTML = `<span>Next</span>${ICON.chevLeft}`;
-  document.body.appendChild(edgeNext);
-
-  const hidePills = (animate = true) => {
-    const tr = animate ? 'transform .2s cubic-bezier(.22,1,.36,1), opacity .18s' : 'none';
-    edgePill.style.transition = tr;
-    edgePill.style.opacity = '0';
-    edgePill.style.transform = 'translate(-100%, -50%)';
-    edgeNext.style.transition = tr;
-    edgeNext.style.opacity = '0';
-    edgeNext.style.transform = 'translate(100%, -50%)';
-  };
-
+  // Native Instagram-Style Fixed Horizontal Swipes (ZERO floating labels, ZERO reload!):
+  // 1. Pushed sub-screens (navStack.length > 0): swipe left-to-right anywhere for smooth 30% iOS parallax pop
+  //    revealing the real underlying screen already alive beneath!
+  // 2. Root tabs (navStack.length === 0): fixed rail horizontal paging between side-by-side mounted tabs
+  //    (Home ↔ Explore ↔ Share ↔ Activity ↔ Profile) — fixed edges at Home-left & Profile-right!
   const isBlockedSwipeTarget = target => {
     if (!target) return true;
     if (target.closest('.topbar, .tabbar, .carousel-track, .crop-wrap, .crop-circle-wrap, .tag-editor-wrap, input, textarea, select, [contenteditable]')) return true;
@@ -5051,95 +5478,50 @@ async function viewSignup(t) {
     return false;
   };
 
-  let gsx = 0, gsy = 0, gdx = 0, gt0 = 0;
-  let gActive = false, gMode = null, gTicked = false;
-  let gTabs = [], gTabIdx = -1, gCanBack = false;
+  let gsx = 0, gsy = 0, gdx = 0, gt0 = 0, gVw = 402;
+  let gActive = false, gMode = null;
 
-  document.addEventListener('touchstart', e => {
+  $view.addEventListener('touchstart', e => {
     if (e.touches.length !== 1 || !$modal.hidden || $('.story-viewer') || $('.lightbox')
-      || document.body.classList.contains('dm-screen') || document.body.classList.contains('auth-page')) {
+      || document.body.classList.contains('dm-screen') || document.body.classList.contains('auth-page') || poppingLock) {
       gActive = false; return;
     }
     if (isBlockedSwipeTarget(e.target)) { gActive = false; return; }
-    const backBtn = $('#back-btn');
-    gCanBack = !!(backBtn && !backBtn.hidden);
-    gTabs = gCanBack ? [] : getRootTabs();
-    const cur = currentPath();
-    gTabIdx = gCanBack ? -1 : gTabs.findIndex(tab => tab.path === cur);
-    if (!gCanBack && gTabIdx < 0) { gActive = false; return; }
-
     gsx = e.touches[0].clientX;
     gsy = e.touches[0].clientY;
     gdx = 0; gt0 = Date.now();
-    gActive = true; gMode = null; gTicked = false;
+    gVw = $view.clientWidth || window.innerWidth || 402;
+    gActive = true; gMode = null;
   }, { passive: true });
 
-  document.addEventListener('touchmove', e => {
+  $view.addEventListener('touchmove', e => {
     if (!gActive) return;
     const dx = e.touches[0].clientX - gsx;
     const dy = e.touches[0].clientY - gsy;
     if (!gMode) {
-      if (Math.hypot(dx, dy) < 10) return;
-      if (Math.abs(dy) >= Math.abs(dx) * 0.88) { gActive = false; return; }
-      if (gCanBack) {
-        if (dx > 0) {
-          gMode = 'back';
-          edgePill.querySelector('span').textContent = 'Back';
-          edgePill.style.transition = 'none';
-          $view.classList.add('swiping-back');
-          $view.style.transition = 'none';
-        } else {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dy) >= Math.abs(dx) * 0.9) { gActive = false; return; }
+      if (navStack.length > 0) {
+        if (dx > 0 && beginPopDrag()) gMode = 'pop';
+        else { gActive = false; return; }
+      } else {
+        // Fixed edges: swiping right on Home (0) or left on Profile (4) stays fixed and does not move!
+        if ((activeTabIdx === 0 && dx > 0) || (activeTabIdx === 4 && dx < 0)) {
           gActive = false; return;
         }
-      } else {
-        if (dx < 0) {
-          if (gTabIdx < gTabs.length - 1) {
-            gMode = 'tab-next';
-            edgeNext.querySelector('span').textContent = gTabs[gTabIdx + 1].label;
-            edgeNext.style.transition = 'none';
-            $view.classList.add('swiping-next');
-            $view.style.transition = 'none';
-          } else {
-            gMode = 'bounce-right';
-            $view.style.transition = 'none';
-          }
-        } else {
-          if (gTabIdx > 0) {
-            gMode = 'tab-prev';
-            edgePill.querySelector('span').textContent = gTabs[gTabIdx - 1].label;
-            edgePill.style.transition = 'none';
-            $view.classList.add('swiping-back');
-            $view.style.transition = 'none';
-          } else {
-            gMode = 'bounce-left';
-            $view.style.transition = 'none';
-          }
-        }
+        gMode = 'pager';
+        $track.style.transition = 'none';
       }
     }
-
     e.preventDefault();
     gdx = dx;
-    if (gMode === 'back' || gMode === 'tab-prev') {
-      const shift = Math.max(0, dx);
-      const pct = Math.min(1, shift / 84);
-      edgePill.style.opacity = String(pct);
-      edgePill.style.transform = `translate(${Math.round(-100 + pct * 100)}%, -50%)`;
-      $view.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
-      if (shift >= 76 && !gTicked) { gTicked = true; haptic('light'); }
-    } else if (gMode === 'tab-next') {
-      const shift = Math.min(0, dx);
-      const pct = Math.min(1, -shift / 84);
-      edgeNext.style.opacity = String(pct);
-      edgeNext.style.transform = `translate(${Math.round(100 - pct * 100)}%, -50%)`;
-      $view.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
-      if (-shift >= 76 && !gTicked) { gTicked = true; haptic('light'); }
-    } else if (gMode === 'bounce-left') {
-      const shift = Math.min(42, Math.max(0, dx * 0.22));
-      $view.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
-    } else if (gMode === 'bounce-right') {
-      const shift = Math.max(-42, Math.min(0, dx * 0.22));
-      $view.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
+    if (gMode === 'pop') {
+      updatePopDrag(dx);
+    } else if (gMode === 'pager') {
+      const minDx = activeTabIdx === 4 ? 0 : -gVw;
+      const maxDx = activeTabIdx === 0 ? 0 : gVw;
+      const clamped = Math.max(minDx, Math.min(maxDx, dx));
+      $track.style.transform = `translate3d(${Math.round(-activeTabIdx * gVw + clamped)}px, 0, 0)`;
     }
   }, { passive: false });
 
@@ -5147,55 +5529,42 @@ async function viewSignup(t) {
     if (!gActive) return;
     const mode = gMode;
     gActive = false; gMode = null;
-    hidePills(true);
     if (!mode) { gdx = 0; return; }
+    swipeJustEndedAt = Date.now();
     const dt = Math.max(16, Date.now() - gt0);
     const vx = Math.abs(gdx) / dt;
-
-    if (mode === 'back' && (gdx >= 76 || (vx > 0.45 && gdx > 34))) {
-      if (!gTicked) haptic('light');
-      navDir = 'prev';
-      $view.style.transition = 'transform .19s cubic-bezier(.32, .72, 0, 1)';
-      $view.style.transform = 'translate3d(100%, 0, 0)';
-      setTimeout(() => { history.length > 1 ? history.back() : go('/', 'prev'); }, 175);
-    } else if (mode === 'tab-next' && (-gdx >= 76 || (vx > 0.45 && gdx < -34))) {
-      if (!gTicked) haptic('light');
-      const target = gTabs[gTabIdx + 1];
-      $view.style.transition = 'transform .19s cubic-bezier(.32, .72, 0, 1)';
-      $view.style.transform = 'translate3d(-100%, 0, 0)';
-      setTimeout(() => { if (target) go(target.path, 'next'); }, 175);
-    } else if (mode === 'tab-prev' && (gdx >= 76 || (vx > 0.45 && gdx > 34))) {
-      if (!gTicked) haptic('light');
-      const target = gTabs[gTabIdx - 1];
-      $view.style.transition = 'transform .19s cubic-bezier(.32, .72, 0, 1)';
-      $view.style.transform = 'translate3d(100%, 0, 0)';
-      setTimeout(() => { if (target) go(target.path, 'prev'); }, 175);
-    } else {
-      $view.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
-      $view.style.transform = '';
-      setTimeout(() => $view.classList.remove('swiping-back', 'swiping-next'), 240);
+    if (mode === 'pop') {
+      endPopDrag(gdx, Math.max(0, gdx) / dt);
+    } else if (mode === 'pager') {
+      if (Math.abs(gdx) > gVw * 0.25 || (vx > 0.35 && Math.abs(gdx) > 24)) {
+        const nextIdx = gdx < 0 ? Math.min(4, activeTabIdx + 1) : Math.max(0, activeTabIdx - 1);
+        if (nextIdx !== activeTabIdx) haptic('light');
+        selectTab(nextIdx, { animate: true, syncUrl: true });
+      } else {
+        selectTab(activeTabIdx, { animate: true, syncUrl: false });
+      }
     }
     gdx = 0;
   };
-  document.addEventListener('touchend', endGlobalSwipe, { passive: true });
-  document.addEventListener('touchcancel', endGlobalSwipe, { passive: true });
+  $view.addEventListener('touchend', endGlobalSwipe, { passive: true });
+  $view.addEventListener('touchcancel', endGlobalSwipe, { passive: true });
 
-  // Tap Home while already on Home to scroll smoothly to top & refresh!
-  $('#tab-home').addEventListener('click', e => {
-    if ((location.hash || '#/') === '#/') {
-      e.preventDefault();
-      scrollMemory.set('/', 0);
-      if (window.scrollY > 20) window.scrollTo({ top: 0, behavior: 'smooth' });
-      else route();
-    }
-  });
-  $('#tab-activity').addEventListener('click', () => { $('#activity-pill').hidden = true; });
-  document.querySelectorAll('.tabbar a').forEach((a, idx) => a.addEventListener('click', () => {
+  // Zero-reload bottom tab bar clicks! Tapping active tab smoothly scrolls to top!
+  document.querySelectorAll('.tabbar a').forEach((a, idx) => a.addEventListener('click', e => {
+    e.preventDefault();
     haptic('light');
-    const tabs = getRootTabs();
-    const curIdx = tabs.findIndex(tab => tab.path === currentPath());
-    if (curIdx >= 0 && curIdx !== idx) navDir = idx > curIdx ? 'next' : 'prev';
+    if (idx === 3) $('#activity-pill').hidden = true;
+    if (!api.currentUser()) return;
+    if (navStack.length === 0 && activeTabIdx === idx) {
+      const sc = tabStates[idx]?.el;
+      if (sc && sc.scrollTop > 20) sc.scrollTo({ top: 0, behavior: 'smooth' });
+      else if (idx === 0) refreshTab(0);
+      return;
+    }
+    clearNavStackImmediate();
+    selectTab(idx, { animate: true, syncUrl: true });
   }));
+
   const syncOnline = () => { const ob = $('#offline-banner'); if (ob) ob.hidden = navigator.onLine !== false; };
   window.addEventListener('online', syncOnline);
   window.addEventListener('offline', syncOnline);
@@ -5234,19 +5603,19 @@ async function viewSignup(t) {
 
   if (DEMO) $('#demo-banner').hidden = false;
 
-  $view.innerHTML = spinner();
+  tabPaneEls[0].innerHTML = spinner();
   try {
     await api.init();
   } catch (e) {
     console.error(e);
-    $view.innerHTML = errorBox('Couldn’t connect to the server. Check your Supabase settings in js/config.js. (' + e.message + ')');
+    tabPaneEls[0].innerHTML = errorBox('Couldn’t connect to the server. Check your Supabase settings in js/config.js. (' + e.message + ')');
     return;
   }
-  // Keep Direct unread badge updated live across the app
+  // Keep Direct unread badge + preloaded Direct Inbox cache fresh live across the app
   let globalDmUnsub = null;
   const bindGlobalDm = u => {
     if (globalDmUnsub) { try { globalDmUnsub(); } catch {} globalDmUnsub = null; }
-    if (u) globalDmUnsub = api.subscribeDirect(() => checkDirectBadge());
+    if (u) globalDmUnsub = api.subscribeDirect(() => { checkDirectBadge(); preloadDirectInbox(); });
   };
   bindGlobalDm(api.currentUser());
   api.onAuthChange(u => {

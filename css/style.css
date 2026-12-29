@@ -226,19 +226,17 @@ html[data-theme="dark"] {
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html { -webkit-text-size-adjust: 100%; overscroll-behavior-y: contain; overflow-x: clip; }
+html { -webkit-text-size-adjust: 100%; overscroll-behavior: none; overflow: hidden; height: 100%; }
 body {
   margin: 0;
   color: var(--text);
   font: 14px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif;
-  padding-top: calc(var(--bar-h) + var(--top-offset));
-  padding-bottom: calc(var(--tab) + var(--safe-bottom));
   background:
     repeating-linear-gradient(0deg, var(--linen) 0 1px, transparent 1px 3px),
     repeating-linear-gradient(90deg, var(--linen) 0 1px, transparent 1px 3px),
     var(--bg);
-  min-height: 100vh;
-  overflow-x: clip;
+  height: 100%;
+  overflow: hidden;
 }
 html.ios-standalone { --ios-pad: 16px; }
 @media (display-mode: standalone) { :root { --ios-pad: 16px; } }
@@ -313,25 +311,84 @@ img, video { display: block; }
 }
 
 .demo-banner {
+  position: fixed; top: calc(var(--bar-h) + var(--top-offset)); left: 0; right: 0; z-index: 34;
   max-width: var(--max); margin: 0 auto; padding: 8px 12px;
   background: var(--banner-bg); border-bottom: 1px solid var(--banner-line); font-size: 12px; color: var(--banner-text);
 }
 .demo-banner code { background: rgba(0,0,0,.08); padding: 0 3px; border-radius: 3px; }
 .offline-banner {
-  position: sticky; top: calc(var(--bar-h) + var(--top-offset)); z-index: 35;
+  position: fixed; top: calc(var(--bar-h) + var(--top-offset)); left: 0; right: 0; z-index: 36;
   max-width: var(--max); margin: 0 auto; padding: 7px 12px; text-align: center;
   background: #8f2d28; color: #fffaf3; font-size: 12px; font-weight: bold;
   border-bottom: 1px solid rgba(0,0,0,.35);
 }
 
-main { max-width: var(--max); margin: 0 auto; }
-#view.enter { animation: enter .18s ease-out; }
-#view.enter-next { animation: enterNext .25s cubic-bezier(.22, 1, .36, 1); }
-#view.enter-prev { animation: enterPrev .25s cubic-bezier(.22, 1, .36, 1); }
-@keyframes enter { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
-@keyframes enterNext { from { opacity: .35; transform: translate3d(38%, 0, 0); } to { opacity: 1; transform: none; } }
-@keyframes enterPrev { from { opacity: .35; transform: translate3d(-34%, 0, 0); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { #view.enter, #view.enter-next, #view.enter-prev { animation: none; } }
+/* Native iOS Fixed Viewport: 5-Tab Horizontal Pager + Parallax UINavigationController Stack */
+/* Uses position:relative (NOT fixed) so z-index:auto avoids trapping .dm-layer below .tabbar! */
+main#view {
+  position: relative; top: calc(var(--bar-h) + var(--top-offset));
+  height: calc(100% - var(--bar-h) - var(--top-offset));
+  max-width: var(--max); margin: 0 auto; overflow: hidden;
+}
+.tab-pager {
+  position: absolute; top: 0; left: 0; right: 0; bottom: calc(var(--tab) + var(--safe-bottom));
+  z-index: 1; overflow: hidden;
+  background:
+    repeating-linear-gradient(0deg, var(--linen) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, var(--linen) 0 1px, transparent 1px 3px),
+    var(--bg);
+  will-change: transform;
+}
+.tab-track {
+  display: flex; width: 500%; height: 100%;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+.tab-pane {
+  width: 20%; height: 100%; flex: none; position: relative;
+  overflow-y: auto; overflow-x: hidden; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+}
+.tab-pane::-webkit-scrollbar, .nav-layer::-webkit-scrollbar { display: none; }
+.nav-stack {
+  position: absolute; inset: 0; pointer-events: none;
+}
+.nav-layer {
+  position: absolute; top: 0; left: 0; right: 0; bottom: calc(var(--tab) + var(--safe-bottom));
+  z-index: 10; pointer-events: auto;
+  overflow-y: auto; overflow-x: hidden; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  background:
+    repeating-linear-gradient(0deg, var(--linen) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, var(--linen) 0 1px, transparent 1px 3px),
+    var(--bg);
+  will-change: transform;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, .24);
+}
+.nav-layer.dm-layer {
+  bottom: 0; z-index: 25; overflow: hidden; touch-action: auto;
+}
+.stack-dim {
+  position: absolute; inset: 0; pointer-events: none; z-index: 50;
+  background: #000; opacity: 0;
+  will-change: opacity;
+}
+.auth-host {
+  position: fixed; inset: 0; z-index: 45;
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+body.kb-open .tab-pager,
+body.kb-open .nav-layer { bottom: 0; }
+body.dm-screen main#view {
+  height: calc(var(--vvh, 100dvh) - var(--bar-h) - var(--top-offset));
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-track, .tab-pager, .nav-layer, .stack-dim { transition: none !important; }
+}
 
 /* ---------- Pull to refresh ---------- */
 .ptr-bar {
@@ -407,13 +464,9 @@ main { max-width: var(--max); margin: 0 auto; }
 }
 @keyframes pillPop { from { opacity: 0; transform: translate(-50%, 6px) scale(.88); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 .auth-page .tabbar, .auth-page .topbar, .auth-page .demo-banner { display: none; }
-.auth-page { padding-top: 0; padding-bottom: 0; }
-body.dm-screen { padding-bottom: 0; overflow: hidden; height: var(--vvh, 100dvh); }
-body.dm-screen #view { overflow: hidden; }
-body.dm-screen .tabbar { display: none; }
+body.dm-screen { overflow: hidden; height: var(--vvh, 100dvh); }
 /* Hide bottom tab bar cleanly whenever iPhone keyboard is open while commenting/typing! */
 body.kb-open .tabbar { display: none !important; }
-body.kb-open { padding-bottom: 0; }
 body.kb-open .comment-dock { bottom: 0; }
 
 /* ---------- Glossy icons ---------- */
@@ -467,7 +520,7 @@ body.kb-open .comment-dock { bottom: 0; }
 }
 @media (min-width: 640px) { .post { margin: 16px 0; border: 1px solid var(--line); border-radius: 4px; } }
 .post-head {
-  position: sticky; top: calc(var(--bar-h) + var(--top-offset)); z-index: 5;
+  position: sticky; top: 0; z-index: 5;
   display: flex; align-items: center; justify-content: space-between;
   padding: 8px 12px; background: var(--card-head); border-bottom: 1px solid var(--line-soft);
 }
@@ -605,7 +658,7 @@ body.kb-open .comment-dock { bottom: 0; }
 .comment-sub button:hover { color: var(--link); }
 .comments .x { background: none; border: 0; color: var(--muted); font-size: 18px; line-height: 1; padding: 4px 5px; align-self: center; }
 .comment-dock {
-  position: sticky; bottom: calc(var(--tab) + var(--safe-bottom)); z-index: 12;
+  position: sticky; bottom: 0; z-index: 12;
   background: var(--paper); border-top: 1px solid var(--line);
   box-shadow: 0 -2px 8px rgba(0,0,0,.07);
 }
@@ -800,7 +853,7 @@ body.kb-open .comment-dock { bottom: 0; }
 
 .dm-thread {
   display: flex; flex-direction: column;
-  height: calc(var(--vvh, 100dvh) - var(--bar-h) - var(--top-offset));
+  height: 100%;
   background: var(--bg); overflow: hidden;
   --im-me-bg: linear-gradient(180deg, #f3dec9 0%, #e7c5a5 46%, #d9ae86 100%);
   --im-me-border: #b3835d;
@@ -1367,8 +1420,8 @@ body.kb-open .comment-dock { bottom: 0; }
 @keyframes dotBounce { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-4px); opacity: 1; } }
 
 .new-posts-pill {
-  position: fixed; top: calc(var(--bar-h) + var(--top-offset) + 10px); left: 50%; transform: translateX(-50%);
-  z-index: 32; padding: 7px 16px; border-radius: 999px; font-size: 12px; font-weight: bold;
+  position: sticky; top: 10px; display: block; margin: 10px auto -36px; width: max-content;
+  z-index: 12; padding: 7px 16px; border-radius: 999px; font-size: 12px; font-weight: bold;
   color: var(--pri-text); background: linear-gradient(var(--pri-hi), var(--pri) 55%, var(--pri-lo));
   border: 1px solid var(--pri-border); box-shadow: 0 6px 18px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.3);
 }
@@ -1512,15 +1565,6 @@ img.img-ready { opacity: 1; }
   position: relative; flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden;
   user-select: none; -webkit-user-select: none; touch-action: none;
 }
-/* Interactive iOS swipe-back / tab-to-tab swipe / iMessage background swipe-to-exit */
-#view.swiping-back, .dm-thread.swiping-exit {
-  will-change: transform;
-  box-shadow: -12px 0 32px rgba(0, 0, 0, .28);
-}
-#view.swiping-next {
-  will-change: transform;
-  box-shadow: 12px 0 32px rgba(0, 0, 0, .28);
-}
 .sv-stage img { width: 100%; height: 100%; object-fit: contain; }
 .sv-tap-l, .sv-tap-r { position: absolute; top: 0; bottom: 0; width: 34%; z-index: 3; }
 .sv-tap-l { left: 0; }
@@ -1603,31 +1647,7 @@ img.img-ready { opacity: 1; }
 .eq-bars i:nth-child(3) { height: 7px; animation-delay: .34s; }
 @keyframes eqPulse { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
 
-.edge-back-pill, .edge-next-pill {
-  position: fixed; top: 50%; z-index: 35;
-  height: 44px; min-width: 36px; padding: 0 11px 0 8px;
-  background: linear-gradient(var(--cam-hi), var(--cam)); color: #fffaf3;
-  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
-  font-size: 12px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap;
-  text-shadow: 0 -1px 0 rgba(50, 28, 14, .55);
-  pointer-events: none;
-  transition: transform .18s cubic-bezier(.22,1,.36,1), opacity .18s;
-  opacity: 0;
-}
-.edge-back-pill {
-  left: 0; transform: translate(-100%, -50%);
-  border-radius: 0 22px 22px 0;
-  box-shadow: 2px 0 14px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,245,230,.32);
-}
-.edge-next-pill {
-  right: 0; transform: translate(100%, -50%);
-  padding: 0 8px 0 11px;
-  border-radius: 22px 0 0 22px;
-  box-shadow: -2px 0 14px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,245,230,.32);
-}
-.edge-back-pill svg, .edge-next-pill svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
-.edge-next-pill svg { transform: scaleX(-1); }
+/* Micro-springs */
 .tabbar a { transition: transform .12s cubic-bezier(.22,1,.36,1); }
 .tabbar a:active { transform: scale(.9); }
 .btn { transition: transform .12s cubic-bezier(.22,1,.36,1), filter .12s; }
