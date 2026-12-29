@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=17';
-import { APP_NAME, TAGLINE } from './config.js?v=17';
+import { api, DEMO } from './api.js?v=18';
+import { APP_NAME, APP_VERSION, TAGLINE } from './config.js?v=18';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=17';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=17';
+} from './filters.js?v=18';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=18';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -1788,6 +1788,24 @@ let routeCleanup = null;
 const scrollMemory = new Map();
 const postCache = new Map();
 let topActionHandler = null;
+let navDir = null; // 'next' | 'prev' | null (directional slide-in animation)
+let pendingEnterCls = 'enter';
+
+function getRootTabs() {
+  const me = api.currentUser();
+  if (!me) return [];
+  return [
+    { path: '/', label: 'Home' },
+    { path: '/explore', label: 'Explore' },
+    { path: '/new', label: 'Share' },
+    { path: '/activity', label: 'Activity' },
+    { path: `/u/${me.username}`, label: 'Profile' },
+  ];
+}
+function currentPath() {
+  let p = location.hash.slice(1) || '/';
+  return p.startsWith('/') ? p : '/';
+}
 
 function setCleanup(fn) {
   if (routeCleanup) { try { routeCleanup(); } catch {} }
@@ -1798,11 +1816,18 @@ function paint(token, html) {
   if (token !== current) return false;
   $view.innerHTML = html;
   hydrateCachedImages($view);
-  $view.classList.remove('enter'); void $view.offsetWidth; $view.classList.add('enter');
+  if (pendingEnterCls) {
+    const cls = pendingEnterCls;
+    pendingEnterCls = null;
+    $view.classList.remove('enter', 'enter-next', 'enter-prev');
+    void $view.offsetWidth;
+    $view.classList.add(cls);
+  }
   return true;
 }
 
-const go = path => {
+const go = (path, dir = null) => {
+  if (dir) navDir = dir;
   if (location.hash === '#' + path) route();
   else location.hash = path;
 };
@@ -1844,9 +1869,14 @@ async function route() {
   document.body.classList.remove('dm-screen', 'kb-open');
   document.documentElement.style.removeProperty('--vvh');
   document.documentElement.style.removeProperty('--kb-safe-bottom');
-  $view.classList.remove('swiping-back');
+  $view.classList.remove('swiping-back', 'swiping-next', 'enter', 'enter-next', 'enter-prev');
   $view.style.transition = '';
   $view.style.transform = '';
+  const lp = $('.edge-back-pill'), rp = $('.edge-next-pill');
+  if (lp) { lp.style.opacity = '0'; lp.style.transform = 'translate(-100%, -50%)'; }
+  if (rp) { rp.style.opacity = '0'; rp.style.transform = 'translate(100%, -50%)'; }
+  pendingEnterCls = navDir === 'next' ? 'enter-next' : navDir === 'prev' ? 'enter-prev' : 'enter';
+  navDir = null;
   document.querySelectorAll('.story-viewer, .lightbox').forEach(el => el.remove());
   modalOnClose = null;
   closeModal();
@@ -3225,6 +3255,8 @@ function bindChatGestures(msgsEl, { threadEl = null, getMessage, onQuickReply, o
   const setPill = (pct, animate = false) => {
     const p = pill();
     if (!p) return;
+    const sp = p.querySelector('span');
+    if (sp && pct > 0) sp.textContent = 'Back';
     p.style.transition = animate ? 'transform .2s cubic-bezier(.22,1,.36,1), opacity .18s' : 'none';
     p.style.opacity = String(pct);
     p.style.transform = `translate(${Math.round(-100 + pct * 100)}%, -50%)`;
@@ -3305,6 +3337,7 @@ function bindChatGestures(msgsEl, { threadEl = null, getMessage, onQuickReply, o
       const vx = lastDx / dt;
       if (lastDx >= 88 || (vx > 0.5 && lastDx > 40)) {
         if (!ticked) haptic('light');
+        navDir = 'prev';
         threadEl.style.transition = 'transform .2s cubic-bezier(.32, .72, 0, 1)';
         threadEl.style.transform = 'translate3d(100%, 0, 0)';
         setTimeout(() => { onExit?.(); }, 185);
@@ -4972,7 +5005,13 @@ async function viewSignup(t) {
 (async function start() {
   applyTheme();
   document.title = TAGLINE ? `${APP_NAME}: ${TAGLINE}` : APP_NAME;
-  $('#back-btn').addEventListener('click', () => history.length > 1 ? history.back() : go('/'));
+  const verEl = $('#ver-tag');
+  if (verEl) verEl.textContent = APP_VERSION;
+  $('#back-btn').addEventListener('click', () => {
+    navDir = 'prev';
+    if (history.length > 1) history.back();
+    else go('/', 'prev');
+  });
   $('#top-action').addEventListener('click', () => { if (topActionHandler) topActionHandler(); });
   // Tap top leather bar to smoothly scroll to top (classic iOS behavior!)
   $('.topbar')?.addEventListener('click', e => {
@@ -4980,71 +5019,167 @@ async function viewSignup(t) {
     if (window.scrollY > 10) { haptic('light'); window.scrollTo({ top: 0, behavior: 'smooth' }); }
   });
 
-  // iOS Interactive Left-Edge Swipe-Right to Go Back on any sub-screen!
-  // (Direct & Group chats use bindChatGestures so swiping anywhere on the chat background exits.)
+  // Instagram-style Full-Screen Interactive Swipe Navigation:
+  // 1. On any pushed sub-screen (with Back): swipe left-to-right ANYWHERE to pop back 1 layer!
+  // 2. On main tabs (Home ↔ Explore ↔ Share ↔ Activity ↔ Profile): swipe right-to-left for next screen
+  //    and left-to-right for previous screen, with live tracking + smooth directional animation!
   const edgePill = document.createElement('div');
   edgePill.className = 'edge-back-pill';
-  edgePill.innerHTML = ICON.chevLeft;
+  edgePill.innerHTML = `${ICON.chevLeft}<span>Back</span>`;
   document.body.appendChild(edgePill);
-  let esx = 0, esy = 0, edx = 0, et0 = 0, edgeActive = false, edgeLocked = false, edgeTicked = false;
-  document.addEventListener('touchstart', e => {
-    const backBtn = $('#back-btn');
-    if (e.touches.length !== 1 || !backBtn || backBtn.hidden || !$modal.hidden
-      || $('.story-viewer') || $('.lightbox') || document.body.classList.contains('dm-screen')) {
-      edgeActive = false; return;
-    }
-    const x = e.touches[0].clientX;
-    if (x <= 28) {
-      esx = x; esy = e.touches[0].clientY; edx = 0; et0 = Date.now();
-      edgeActive = true; edgeLocked = false; edgeTicked = false;
-      edgePill.style.transition = 'none';
-    } else edgeActive = false;
-  }, { passive: true });
-  document.addEventListener('touchmove', e => {
-    if (!edgeActive) return;
-    const dx = e.touches[0].clientX - esx;
-    const dy = e.touches[0].clientY - esy;
-    if (!edgeLocked) {
-      if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx)) {
-        edgeActive = false; return;
-      }
-      if (dx > 10 && dx > Math.abs(dy)) {
-        edgeLocked = true;
-        $view.classList.add('swiping-back');
-        $view.style.transition = 'none';
-      } else return;
-    }
-    e.preventDefault();
-    edx = Math.max(0, dx);
-    const pct = Math.min(1, edx / 84);
-    edgePill.style.opacity = String(pct);
-    edgePill.style.transform = `translate(${Math.round(-100 + pct * 100)}%, -50%)`;
-    $view.style.transform = `translate3d(${Math.round(edx)}px, 0, 0)`;
-    if (edx >= 80 && !edgeTicked) { edgeTicked = true; haptic('light'); }
-  }, { passive: false });
-  const endEdge = () => {
-    if (!edgeActive) return;
-    const wasLocked = edgeLocked;
-    edgeActive = false; edgeLocked = false;
-    edgePill.style.transition = 'transform .2s cubic-bezier(.22,1,.36,1), opacity .18s';
+
+  const edgeNext = document.createElement('div');
+  edgeNext.className = 'edge-next-pill';
+  edgeNext.innerHTML = `<span>Next</span>${ICON.chevLeft}`;
+  document.body.appendChild(edgeNext);
+
+  const hidePills = (animate = true) => {
+    const tr = animate ? 'transform .2s cubic-bezier(.22,1,.36,1), opacity .18s' : 'none';
+    edgePill.style.transition = tr;
     edgePill.style.opacity = '0';
     edgePill.style.transform = 'translate(-100%, -50%)';
-    if (!wasLocked) { edx = 0; return; }
-    const vx = edx / Math.max(16, Date.now() - et0);
-    if (edx >= 80 || (vx > 0.5 && edx > 38)) {
-      if (!edgeTicked) haptic('light');
-      $view.style.transition = 'transform .2s cubic-bezier(.32, .72, 0, 1)';
+    edgeNext.style.transition = tr;
+    edgeNext.style.opacity = '0';
+    edgeNext.style.transform = 'translate(100%, -50%)';
+  };
+
+  const isBlockedSwipeTarget = target => {
+    if (!target) return true;
+    if (target.closest('.topbar, .tabbar, .carousel-track, .crop-wrap, .crop-circle-wrap, .tag-editor-wrap, input, textarea, select, [contenteditable]')) return true;
+    const scroller = target.closest('.stories-tray, .highlights-tray, .notes-tray, .suggest-strip, .tag-chips, .col-bar, .filters, .adjust-tray, .slide-tray, .loc-quick');
+    if (scroller && scroller.scrollWidth > scroller.clientWidth + 2) return true;
+    return false;
+  };
+
+  let gsx = 0, gsy = 0, gdx = 0, gt0 = 0;
+  let gActive = false, gMode = null, gTicked = false;
+  let gTabs = [], gTabIdx = -1, gCanBack = false;
+
+  document.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1 || !$modal.hidden || $('.story-viewer') || $('.lightbox')
+      || document.body.classList.contains('dm-screen') || document.body.classList.contains('auth-page')) {
+      gActive = false; return;
+    }
+    if (isBlockedSwipeTarget(e.target)) { gActive = false; return; }
+    const backBtn = $('#back-btn');
+    gCanBack = !!(backBtn && !backBtn.hidden);
+    gTabs = gCanBack ? [] : getRootTabs();
+    const cur = currentPath();
+    gTabIdx = gCanBack ? -1 : gTabs.findIndex(tab => tab.path === cur);
+    if (!gCanBack && gTabIdx < 0) { gActive = false; return; }
+
+    gsx = e.touches[0].clientX;
+    gsy = e.touches[0].clientY;
+    gdx = 0; gt0 = Date.now();
+    gActive = true; gMode = null; gTicked = false;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', e => {
+    if (!gActive) return;
+    const dx = e.touches[0].clientX - gsx;
+    const dy = e.touches[0].clientY - gsy;
+    if (!gMode) {
+      if (Math.hypot(dx, dy) < 10) return;
+      if (Math.abs(dy) >= Math.abs(dx) * 0.88) { gActive = false; return; }
+      if (gCanBack) {
+        if (dx > 0) {
+          gMode = 'back';
+          edgePill.querySelector('span').textContent = 'Back';
+          edgePill.style.transition = 'none';
+          $view.classList.add('swiping-back');
+          $view.style.transition = 'none';
+        } else {
+          gActive = false; return;
+        }
+      } else {
+        if (dx < 0) {
+          if (gTabIdx < gTabs.length - 1) {
+            gMode = 'tab-next';
+            edgeNext.querySelector('span').textContent = gTabs[gTabIdx + 1].label;
+            edgeNext.style.transition = 'none';
+            $view.classList.add('swiping-next');
+            $view.style.transition = 'none';
+          } else {
+            gMode = 'bounce-right';
+            $view.style.transition = 'none';
+          }
+        } else {
+          if (gTabIdx > 0) {
+            gMode = 'tab-prev';
+            edgePill.querySelector('span').textContent = gTabs[gTabIdx - 1].label;
+            edgePill.style.transition = 'none';
+            $view.classList.add('swiping-back');
+            $view.style.transition = 'none';
+          } else {
+            gMode = 'bounce-left';
+            $view.style.transition = 'none';
+          }
+        }
+      }
+    }
+
+    e.preventDefault();
+    gdx = dx;
+    if (gMode === 'back' || gMode === 'tab-prev') {
+      const shift = Math.max(0, dx);
+      const pct = Math.min(1, shift / 84);
+      edgePill.style.opacity = String(pct);
+      edgePill.style.transform = `translate(${Math.round(-100 + pct * 100)}%, -50%)`;
+      $view.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
+      if (shift >= 76 && !gTicked) { gTicked = true; haptic('light'); }
+    } else if (gMode === 'tab-next') {
+      const shift = Math.min(0, dx);
+      const pct = Math.min(1, -shift / 84);
+      edgeNext.style.opacity = String(pct);
+      edgeNext.style.transform = `translate(${Math.round(100 - pct * 100)}%, -50%)`;
+      $view.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
+      if (-shift >= 76 && !gTicked) { gTicked = true; haptic('light'); }
+    } else if (gMode === 'bounce-left') {
+      const shift = Math.min(42, Math.max(0, dx * 0.22));
+      $view.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
+    } else if (gMode === 'bounce-right') {
+      const shift = Math.max(-42, Math.min(0, dx * 0.22));
+      $view.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
+    }
+  }, { passive: false });
+
+  const endGlobalSwipe = () => {
+    if (!gActive) return;
+    const mode = gMode;
+    gActive = false; gMode = null;
+    hidePills(true);
+    if (!mode) { gdx = 0; return; }
+    const dt = Math.max(16, Date.now() - gt0);
+    const vx = Math.abs(gdx) / dt;
+
+    if (mode === 'back' && (gdx >= 76 || (vx > 0.45 && gdx > 34))) {
+      if (!gTicked) haptic('light');
+      navDir = 'prev';
+      $view.style.transition = 'transform .19s cubic-bezier(.32, .72, 0, 1)';
       $view.style.transform = 'translate3d(100%, 0, 0)';
-      setTimeout(() => { history.length > 1 ? history.back() : go('/'); }, 185);
+      setTimeout(() => { history.length > 1 ? history.back() : go('/', 'prev'); }, 175);
+    } else if (mode === 'tab-next' && (-gdx >= 76 || (vx > 0.45 && gdx < -34))) {
+      if (!gTicked) haptic('light');
+      const target = gTabs[gTabIdx + 1];
+      $view.style.transition = 'transform .19s cubic-bezier(.32, .72, 0, 1)';
+      $view.style.transform = 'translate3d(-100%, 0, 0)';
+      setTimeout(() => { if (target) go(target.path, 'next'); }, 175);
+    } else if (mode === 'tab-prev' && (gdx >= 76 || (vx > 0.45 && gdx > 34))) {
+      if (!gTicked) haptic('light');
+      const target = gTabs[gTabIdx - 1];
+      $view.style.transition = 'transform .19s cubic-bezier(.32, .72, 0, 1)';
+      $view.style.transform = 'translate3d(100%, 0, 0)';
+      setTimeout(() => { if (target) go(target.path, 'prev'); }, 175);
     } else {
       $view.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
       $view.style.transform = '';
-      setTimeout(() => $view.classList.remove('swiping-back'), 240);
+      setTimeout(() => $view.classList.remove('swiping-back', 'swiping-next'), 240);
     }
-    edx = 0;
+    gdx = 0;
   };
-  document.addEventListener('touchend', endEdge, { passive: true });
-  document.addEventListener('touchcancel', endEdge, { passive: true });
+  document.addEventListener('touchend', endGlobalSwipe, { passive: true });
+  document.addEventListener('touchcancel', endGlobalSwipe, { passive: true });
+
   // Tap Home while already on Home to scroll smoothly to top & refresh!
   $('#tab-home').addEventListener('click', e => {
     if ((location.hash || '#/') === '#/') {
@@ -5055,7 +5190,12 @@ async function viewSignup(t) {
     }
   });
   $('#tab-activity').addEventListener('click', () => { $('#activity-pill').hidden = true; });
-  document.querySelectorAll('.tabbar a').forEach(a => a.addEventListener('click', () => haptic('light')));
+  document.querySelectorAll('.tabbar a').forEach((a, idx) => a.addEventListener('click', () => {
+    haptic('light');
+    const tabs = getRootTabs();
+    const curIdx = tabs.findIndex(tab => tab.path === currentPath());
+    if (curIdx >= 0 && curIdx !== idx) navDir = idx > curIdx ? 'next' : 'prev';
+  }));
   const syncOnline = () => { const ob = $('#offline-banner'); if (ob) ob.hidden = navigator.onLine !== false; };
   window.addEventListener('online', syncOnline);
   window.addEventListener('offline', syncOnline);

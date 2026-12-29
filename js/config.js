@@ -4,6 +4,7 @@
 
 // The app's name. Change it here and it updates everywhere.
 export const APP_NAME = 'Retrogram';
+export const APP_VERSION = 'v18';
 export const TAGLINE = '';
 
 // Paste your Supabase project's values here (Supabase dashboard >
