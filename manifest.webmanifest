@@ -2,7 +2,7 @@
   "name": "Retrogram",
   "short_name": "Retrogram",
   "description": "Glossy square photo & video sharing.",
-  "start_url": "./",
+  "start_url": "./?source=pwa",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

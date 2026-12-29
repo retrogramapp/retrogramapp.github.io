@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=20';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=20';
+import { api, DEMO } from './api.js?v=21';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=21';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=20';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=20';
+} from './filters.js?v=21';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=21';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -5668,6 +5668,7 @@ async function viewSignup(t) {
 // Boot
 // ---------------------------------------------------------------
 (async function start() {
+  if (document.documentElement.classList.contains('rg-landing')) return;
   applyTheme();
   document.title = TAGLINE ? `${APP_NAME}: ${TAGLINE}` : APP_NAME;
   const verEl = $('#ver-tag');

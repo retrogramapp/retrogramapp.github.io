@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
   <meta name="theme-color" id="theme-color-meta" content="#a07155">
   <script>
-    // Pick light or dark before anything draws, so the page never flashes the wrong mode.
+    // Pick light or dark AND decide Landing Page vs App Mode before first paint (zero flash).
     (function () {
       try {
         var pref = localStorage.getItem('retrogram-theme') || 'auto';
@@ -13,13 +13,28 @@
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         var tc = document.getElementById('theme-color-meta');
         if (tc) tc.setAttribute('content', dark ? '#3b2a1f' : '#a07155');
-        if (window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches) {
-          if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.retrogram) {
-            document.documentElement.classList.add('ios-standalone');
-          }
-        }
-        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.retrogram) {
+
+        var isNative = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.retrogram)
+          || document.documentElement.classList.contains('native-ios');
+        var isStandalone = window.navigator.standalone === true
+          || window.matchMedia('(display-mode: standalone)').matches
+          || window.matchMedia('(display-mode: fullscreen)').matches
+          || window.matchMedia('(display-mode: minimal-ui)').matches;
+
+        if (isNative) {
           document.documentElement.classList.add('native-ios');
+        } else if (isStandalone) {
+          document.documentElement.classList.add('ios-standalone');
+        }
+
+        var s = location.search || '';
+        var h = location.hash || '';
+        var isExplicitApp = /[?&](app=1|demo=1|source=pwa|code=|token_hash=|type=(signup|recovery))/i.test(s)
+          || /^#(access_token=|refresh_token=|type=(signup|recovery)|error_description=)/i.test(h)
+          || (function () { try { return sessionStorage.getItem('rg-web-app') === '1'; } catch (e) { return false; } })();
+
+        if (!isNative && !isStandalone && !isExplicitApp) {
+          document.documentElement.classList.add('rg-landing');
         }
       } catch (e) { document.documentElement.dataset.theme = 'light'; }
     })();
@@ -28,9 +43,9 @@
   <link rel="preconnect" href="https://opcfczxvewipguhvrtmh.supabase.co" crossorigin>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="dns-prefetch" href="https://opcfczxvewipguhvrtmh.supabase.co">
-  <meta name="description" content="Glossy square photos, 16 retro film filters, 15s videos, and live Direct chat.">
-  <meta property="og:title" content="Retrogram">
-  <meta property="og:description" content="Photo sharing, the way it used to feel. Square photos, 16 retro filters, and a chronological feed.">
+  <meta name="description" content="Photo sharing, the way it used to feel. Square photos, 16 vintage film filters, 15s videos, private circles, and glossy Direct chat — built for your iPhone Home Screen.">
+  <meta property="og:title" content="Retrogram — Photo sharing, the way it used to feel">
+  <meta property="og:description" content="Open in Safari and Add to Home Screen on iPhone for the full-screen app experience with 16 retro filters, private circles, Direct chat, and free push alerts.">
   <meta property="og:image" content="https://retrogramapp.github.io/img/icon-512.png">
   <meta property="og:type" content="website">
   <link rel="icon" href="img/icon.svg" type="image/svg+xml">
@@ -43,15 +58,348 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Retrogram">
   <meta name="format-detection" content="telephone=no">
-  <link rel="stylesheet" href="css/style.css?v=20">
+  <link rel="stylesheet" href="css/style.css?v=21">
+  <link rel="stylesheet" href="css/landing.css?v=21">
 </head>
 <body>
+  <!-- ============================================================
+       LANDING PAGE (visible only in regular browser visits;
+       automatically hidden inside iPhone Home Screen PWA & native iOS)
+       ============================================================ -->
+  <div id="rg-landing">
+    <nav class="lp-nav" aria-label="Retrogram">
+      <div class="lp-nav-in">
+        <a class="lp-brand" href="#top" aria-label="Retrogram">
+          <img class="lp-brand-ico" src="img/apple-touch-icon-180.png" alt="" width="32" height="32">
+          <img class="lp-brand-wm" src="img/wordmark.png" alt="Retrogram" width="116" height="28">
+        </a>
+        <div class="lp-nav-acts">
+          <button type="button" class="lp-nav-btn icon-only" id="lp-theme-btn" aria-label="Switch theme"></button>
+          <a class="lp-nav-btn" href="#lp-install">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            <span>Install<span class="lp-hide-xs"> Free</span></span>
+          </a>
+        </div>
+      </div>
+    </nav>
+
+    <div class="lp-wrap" id="top">
+      <!-- Dynamic invite pill when someone shares a #/u/username link -->
+      <div class="lp-invite" id="lp-invite" hidden>
+        <div class="lp-invite-av" id="lp-invite-av">A</div>
+        <div class="lp-invite-copy">
+          <b id="lp-invite-title">You’re invited to Retrogram</b>
+          <span id="lp-invite-sub">Add Retrogram to your iPhone Home Screen below to sign up and connect.</span>
+        </div>
+      </div>
+
+      <!-- Hero -->
+      <section class="lp-hero">
+        <div class="lp-hero-copy">
+          <div class="lp-hero-badge-row">
+            <img class="lp-app-icon" src="img/apple-touch-icon-180.png" alt="Retrogram app icon" width="68" height="68">
+            <span class="lp-eyebrow"><i class="lp-eyebrow-dot"></i>Free on iPhone · Add to Home Screen</span>
+          </div>
+          <h1>Photo sharing, <span>the way it used to feel.</span></h1>
+          <p class="lp-lead">Square photos, 16 vintage film filters, 15-second videos, private friend circles, and classic Direct chat — designed to live right on your iPhone Home Screen.</p>
+
+          <div class="lp-ctas">
+            <a class="lp-cta primary" href="#lp-install">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
+              <span>Add to Home Screen</span>
+            </a>
+            <button type="button" class="lp-cta" data-copy-link>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>Copy Safari Link</span>
+            </button>
+          </div>
+
+          <ul class="lp-chips">
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 13l4 4L19 7"/></svg>No App Store needed</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 13l4 4L19 7"/></svg>100% private accounts</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 13l4 4L19 7"/></svg>Free lock-screen push alerts</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 13l4 4L19 7"/></svg>Light &amp; Dark Mode</li>
+          </ul>
+        </div>
+
+        <div class="lp-showcase">
+          <div class="lp-phone" aria-label="Retrogram iPhone preview">
+            <div class="lp-phone-screen" id="lp-phone-screen" data-active-screen="feed">
+              <div class="lp-phone-status" aria-hidden="true">
+                <span>9:41</span>
+                <div class="lp-phone-island"></div>
+                <span class="lp-phone-status-icons">
+                  <svg width="13" height="10" viewBox="0 0 14 10" fill="currentColor"><rect x="0" y="6.5" width="2.4" height="3.5" rx=".6"/><rect x="3.6" y="4.5" width="2.4" height="5.5" rx=".6"/><rect x="7.2" y="2.2" width="2.4" height="7.8" rx=".6"/><rect x="10.8" y="0" width="2.4" height="10" rx=".6"/></svg>
+                  <svg width="19" height="10" viewBox="0 0 22 11" fill="none"><rect x=".8" y=".8" width="18" height="9.4" rx="2.4" stroke="currentColor" stroke-width="1.2"/><rect x="2.6" y="2.6" width="14.4" height="5.8" rx="1" fill="currentColor"/><rect x="20" y="3.5" width="1.6" height="4" rx=".7" fill="currentColor"/></svg>
+                </span>
+              </div>
+              <div class="lp-phone-viewport">
+                <img class="lp-screen-img active" data-screen="feed" src="img/preview-feed.jpg" alt="Retrogram Home Feed in Light Mode">
+                <img class="lp-screen-img" data-screen="dm" src="img/preview-dm.jpg" alt="Retrogram classic glossy Direct chat">
+                <img class="lp-screen-img" data-screen="dark" src="img/preview-dark.jpg" alt="Retrogram Home Feed in Dark Mode">
+              </div>
+            </div>
+          </div>
+
+          <div class="lp-screen-tabs" role="tablist" aria-label="Preview screens">
+            <button type="button" class="lp-screen-tab active" role="tab" aria-selected="true" data-screen="feed">Home Feed</button>
+            <button type="button" class="lp-screen-tab" role="tab" aria-selected="false" data-screen="dm">Direct Chat</button>
+            <button type="button" class="lp-screen-tab" role="tab" aria-selected="false" data-screen="dark">Dark Mode</button>
+          </div>
+          <p class="lp-screen-cap" id="lp-screen-cap">Chronological square feed with 16 retro film filters, Stories, and music tracks.</p>
+        </div>
+      </section>
+
+      <!-- Install Guide -->
+      <section class="lp-section" id="lp-install" aria-labelledby="lp-install-h">
+        <div class="lp-install-card">
+          <div class="lp-section-head">
+            <span class="lp-section-kicker">Install in 10 Seconds</span>
+            <h2 id="lp-install-h">Open in Safari &amp; Add to Home Screen</h2>
+            <p>Once you add Retrogram to your iPhone Home Screen, tapping its icon opens the full app automatically — no Safari bars, full gestures, and real push alerts.</p>
+          </div>
+
+          <div class="lp-detect" id="lp-detect"></div>
+
+          <div class="lp-guide-tabs" role="tablist" aria-label="Install instructions by browser">
+            <button type="button" class="lp-guide-tab active" role="tab" aria-selected="true" data-guide="safari">Safari (iPhone)</button>
+            <button type="button" class="lp-guide-tab" role="tab" aria-selected="false" data-guide="inapp">In-App Browser</button>
+            <button type="button" class="lp-guide-tab" role="tab" aria-selected="false" data-guide="android">Android</button>
+          </div>
+
+          <!-- Panel 1: Safari on iPhone -->
+          <div class="lp-guide-panel" data-guide-panel="safari">
+            <div class="lp-steps">
+              <article class="lp-step">
+                <div class="lp-step-num"><i>1</i><span>Step One</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-bar">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 6l-6 6 6 6"/></svg>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6l6 6-6 6"/></svg>
+                    <span class="lp-ios-share-hi">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4m0 0l-4 4m4-4l4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
+                    </span>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M9 5v14"/></svg>
+                  </div>
+                </div>
+                <h3>Open in Safari &amp; tap Share</h3>
+                <p>Make sure you’re viewing <b>retrogramapp.github.io</b> in Apple’s <b>Safari</b> browser, then tap the <b>Share</b> icon (box with upward arrow) at the bottom — or tap <b>••• → Share</b>.</p>
+              </article>
+
+              <article class="lp-step">
+                <div class="lp-step-num"><i>2</i><span>Step Two</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-sheet-row">
+                    <span>Add to Home Screen</span>
+                    <span class="lp-ios-plus">+</span>
+                  </div>
+                </div>
+                <h3>Tap “Add to Home Screen”</h3>
+                <p>Scroll down the Share sheet and tap <b>Add to Home Screen</b>. Keep <b>Open as Web App</b> turned on, then tap <b>Add</b> in the top-right corner.</p>
+              </article>
+
+              <article class="lp-step">
+                <div class="lp-step-num"><i>3</i><span>Step Three</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-home-tile">
+                    <img src="img/apple-touch-icon-180.png" alt="" width="44" height="44">
+                    <small>Retrogram</small>
+                  </div>
+                </div>
+                <h3>Open from your Home Screen</h3>
+                <p id="lp-step3-text">Tap the new <b>Retrogram</b> icon on your Home Screen. It launches full-screen as the regular app — create your account and enable lock-screen push notifications in Settings.</p>
+              </article>
+            </div>
+          </div>
+
+          <!-- Panel 2: Opened in In-App Browser or Chrome on iOS -->
+          <div class="lp-guide-panel" data-guide-panel="inapp" hidden>
+            <div class="lp-steps">
+              <article class="lp-step">
+                <div class="lp-step-num"><i>1</i><span>Switch to Safari</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-sheet-row">
+                    <span>Open in Safari</span>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><polygon points="16.2 7.8 14 14 7.8 16.2 10 10 16.2 7.8" fill="currentColor" stroke="none"/></svg>
+                  </div>
+                </div>
+                <h3>Open this link in Safari</h3>
+                <p>Tap the <b>Safari compass icon</b> at the bottom corner (or tap <b>••• → Open in Safari</b>). Or tap <b>Copy Safari Link</b> below, open Safari, and paste it.</p>
+              </article>
+
+              <article class="lp-step">
+                <div class="lp-step-num"><i>2</i><span>In Safari</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-sheet-row">
+                    <span>Share → Add to Home Screen</span>
+                    <span class="lp-ios-plus">+</span>
+                  </div>
+                </div>
+                <h3>Tap Share → Add to Home Screen</h3>
+                <p>Once the page loads in <b>Safari</b>, tap the <b>Share</b> button at the bottom, choose <b>Add to Home Screen</b>, and tap <b>Add</b>.</p>
+              </article>
+
+              <article class="lp-step">
+                <div class="lp-step-num"><i>3</i><span>Launch App</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-home-tile">
+                    <img src="img/apple-touch-icon-180.png" alt="" width="44" height="44">
+                    <small>Retrogram</small>
+                  </div>
+                </div>
+                <h3>Open from your Home Screen</h3>
+                <p>Go to your iPhone Home Screen and tap <b>Retrogram</b>. The landing page disappears automatically and the full app opens ready to use.</p>
+              </article>
+            </div>
+          </div>
+
+          <!-- Panel 3: Android -->
+          <div class="lp-guide-panel" data-guide-panel="android" hidden>
+            <div class="lp-steps">
+              <article class="lp-step">
+                <div class="lp-step-num"><i>1</i><span>Step One</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-sheet-row">
+                    <span>Chrome Menu</span>
+                    <b style="font-size:20px;line-height:1">⋮</b>
+                  </div>
+                </div>
+                <h3>Open in Chrome &amp; tap ⋮</h3>
+                <p>Open <b>retrogramapp.github.io</b> in Chrome and tap the <b>⋮</b> menu button in the top-right corner.</p>
+              </article>
+
+              <article class="lp-step">
+                <div class="lp-step-num"><i>2</i><span>Step Two</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-sheet-row">
+                    <span>Add to Home screen</span>
+                    <span class="lp-ios-plus">+</span>
+                  </div>
+                </div>
+                <h3>Tap “Add to Home screen”</h3>
+                <p>Choose <b>Add to Home screen</b> (or <b>Install app</b>) and tap <b>Install</b> to place Retrogram alongside your apps.</p>
+              </article>
+
+              <article class="lp-step">
+                <div class="lp-step-num"><i>3</i><span>Step Three</span></div>
+                <div class="lp-step-art" aria-hidden="true">
+                  <div class="lp-ios-home-tile">
+                    <img src="img/apple-touch-icon-180.png" alt="" width="44" height="44">
+                    <small>Retrogram</small>
+                  </div>
+                </div>
+                <h3>Launch full-screen</h3>
+                <p>Tap the <b>Retrogram</b> icon on your Home screen to open the full app without any browser chrome.</p>
+              </article>
+            </div>
+          </div>
+
+          <!-- Desktop QR & Link Box -->
+          <div class="lp-qr-box" id="lp-qr-box">
+            <div class="lp-qr-left">
+              <img class="lp-qr-img" src="img/qr-retrogram.svg" alt="QR code for https://retrogramapp.github.io/" width="96" height="96">
+              <div class="lp-qr-copy">
+                <b>On your computer? Scan with your iPhone</b>
+                <p>Point your iPhone Camera at this QR code to open Retrogram directly in Safari, then tap <b>Share → Add to Home Screen</b>.</p>
+              </div>
+            </div>
+            <div class="lp-url-pill">
+              <code>retrogramapp.github.io</code>
+              <button type="button" class="lp-copy-mini" data-copy-link>Copy Link</button>
+            </div>
+          </div>
+
+          <div class="lp-why">
+            <b>Why Add to Home Screen?</b> It removes Safari’s toolbars, turns Retrogram into a real full-screen app with native swipe navigation, caches photos for instant loading, and unlocks free iOS lock-screen push notifications.
+          </div>
+        </div>
+      </section>
+
+      <!-- Features -->
+      <section class="lp-features" aria-labelledby="lp-feat-h">
+        <div class="lp-section-head">
+          <span class="lp-section-kicker">Built With Craft</span>
+          <h2 id="lp-feat-h">Everything you loved, none of the noise.</h2>
+          <p>Warm tactile design meets modern speed — made for sharing real moments with close friends.</p>
+        </div>
+
+        <div class="lp-feat-grid">
+          <article class="lp-feat">
+            <div class="lp-feat-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/><circle cx="12" cy="13.5" r="3.5"/></svg>
+            </div>
+            <div>
+              <h3>16 Vintage Film Filters &amp; 15s Video</h3>
+              <p>Square &amp; portrait crops, adjustable film warmth, tilt-shift blur, instant-print borders, multi-photo carousels, and music tracks.</p>
+            </div>
+          </article>
+
+          <article class="lp-feat">
+            <div class="lp-feat-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            </div>
+            <div>
+              <h3>Private Circles, Purely Chronological</h3>
+              <p>Every account is private by default. Approve follow requests, share Stories with Close Friends, and scroll without algorithmic clutter.</p>
+            </div>
+          </article>
+
+          <article class="lp-feat">
+            <div class="lp-feat-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 20.5l1.6-4.7A8.5 8.5 0 1 1 21 11.5z"/></svg>
+            </div>
+            <div>
+              <h3>Classic Glossy Direct Chat</h3>
+              <p>Mutuals-only Direct messages and group chats styled with tactile 2011-inspired bubbles, replies, photo drops, post sharing, and live hearts.</p>
+            </div>
+          </article>
+
+          <article class="lp-feat">
+            <div class="lp-feat-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8.5-3 8.5h18S18 15 18 8z"/><path d="M10.3 20.5a2 2 0 0 0 3.4 0"/></svg>
+            </div>
+            <div>
+              <h3>Native Feel &amp; Free Push Alerts</h3>
+              <p>Smooth side-by-side tab swiping, parallax swipe-back, instant offline photo caching, Light &amp; Dark themes, and free iPhone lock-screen notifications.</p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Footer -->
+      <footer class="lp-footer">
+        <div class="lp-footer-brand">
+          <img src="img/apple-touch-icon-180.png" alt="" width="24" height="24">
+          <span>Retrogram</span>
+        </div>
+        <p>Add to your iPhone Home Screen in Safari to launch the full app anytime.</p>
+        <a class="lp-web-fallback" id="lp-open-web" href="./?app=1">Continue in web browser →</a>
+      </footer>
+    </div>
+
+    <!-- Floating Safari Share Helper Bar (shown only on iOS Safari) -->
+    <div class="lp-safari-bar" id="lp-safari-bar" hidden>
+      <img src="img/apple-touch-icon-180.png" alt="" width="32" height="32">
+      <div class="lp-safari-bar-txt">
+        <b>Add Retrogram to Home Screen</b>
+        <span>Tap <b>Share</b> below, then <b>Add to Home Screen</b></span>
+      </div>
+      <button type="button" class="lp-safari-bar-close" id="lp-safari-bar-close" aria-label="Dismiss">×</button>
+      <div class="lp-safari-arrow" aria-hidden="true"></div>
+    </div>
+
+    <div class="lp-toast" id="lp-toast" role="status"></div>
+  </div>
+
+  <!-- ============================================================
+       RETROGRAM FULL APP (Home Screen PWA & Native iOS .ipa)
+       ============================================================ -->
   <header class="topbar">
     <button id="back-btn" class="top-btn left" aria-label="Back" hidden>
       <svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span>Back</span>
     </button>
-    <a class="logo" id="top-logo" href="#/" aria-label="Retrogram home"><img class="wordmark-img" src="img/wordmark.png" alt="Retrogram" width="124" height="30"><span class="ver-tag" id="ver-tag">v20</span></a>
+    <a class="logo" id="top-logo" href="#/" aria-label="Retrogram home"><img class="wordmark-img" src="img/wordmark.png" alt="Retrogram" width="124" height="30"><span class="ver-tag" id="ver-tag">v21</span></a>
     <span class="top-title" id="top-title" hidden></span>
     <a id="top-direct" class="top-btn right icon-only" href="#/direct" aria-label="Direct messages" hidden>
       <svg viewBox="0 0 24 24">
@@ -164,8 +512,18 @@
   <div id="push-banner" class="push-banner" role="alert" hidden></div>
   <div id="toast" class="toast" role="status"></div>
 
-  <script type="module" src="js/app.js?v=20"></script>
   <script>
+    if (document.documentElement.classList.contains('rg-landing')) {
+      var ls = document.createElement('script');
+      ls.src = 'js/landing.js?v=21';
+      ls.defer = true;
+      document.body.appendChild(ls);
+    } else {
+      var as = document.createElement('script');
+      as.type = 'module';
+      as.src = 'js/app.js?v=21';
+      document.body.appendChild(as);
+    }
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('./sw.js').catch(function () {});
     }

@@ -1,12 +1,14 @@
 // Retrogram PWA service worker: fast shell caching for iOS Home Screen launch
-const CACHE = 'retrogram-shell-v20';
+const CACHE = 'retrogram-shell-v21';
 const MEDIA_CACHE = 'retrogram-media-v1';
 const SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/style.css',
+  './css/landing.css',
   './js/config.js',
+  './js/landing.js',
   './js/media-cache.js',
   './js/api.js',
   './js/api-supabase.js',
@@ -19,6 +21,10 @@ const SHELL = [
   './img/apple-touch-icon-180.png',
   './img/icon-192.png',
   './img/icon-512.png',
+  './img/preview-feed.jpg',
+  './img/preview-dm.jpg',
+  './img/preview-dark.jpg',
+  './img/qr-retrogram.svg',
 ];
 
 self.addEventListener('install', e => {
@@ -62,7 +68,7 @@ self.addEventListener('fetch', e => {
         caches.open(CACHE).then(c => c.put(req, copy));
       }
       return res;
-    }).catch(() => caches.match(req))
+    }).catch(() => caches.match(req, { ignoreSearch: true }))
   );
 });
 
