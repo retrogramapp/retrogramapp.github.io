@@ -108,6 +108,7 @@
   --ios-pad: 0px;
   --top-offset: calc(var(--safe-top) + var(--ios-pad));
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --tab-safe: var(--safe-bottom);
   --tab: 56px;
   --noise: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .07 0'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
   color-scheme: light;
@@ -238,10 +239,45 @@ body {
   height: 100%;
   overflow: hidden;
 }
-html.ios-standalone { --ios-pad: 16px; }
-@media (display-mode: standalone) { :root { --ios-pad: 16px; } }
-/* Native Swift WKWebView IPA has zero Safari status-bar blur! */
-html.native-ios { --ios-pad: 0px !important; }
+/* iPhone Home Screen PWA (standalone) layout fix:
+   1. Keep --ios-pad compact (2px, not 16px) so the top leather bar hugs the Dynamic Island cleanly.
+   2. Force height: 100vh on html/body + absolute bars so WebKit never leaves a bottom black gap
+      equal to the status bar height (black-translucent + viewport-fit=cover PWA bug).
+   3. Trim excessive bottom padding below the tab icons so the bar sits tight and native. */
+html.ios-standalone {
+  --ios-pad: 2px;
+  --tab-safe: calc(var(--safe-bottom) * 0.62);
+  height: 100vh !important;
+  overflow: hidden;
+}
+html.ios-standalone body {
+  position: relative;
+  height: 100vh !important;
+  min-height: 100vh !important;
+  overflow: hidden;
+}
+html.ios-standalone .topbar,
+html.ios-standalone .tabbar {
+  position: absolute;
+}
+html.ios-standalone .auth-host,
+html.ios-standalone .modal-root {
+  position: absolute;
+  height: 100vh;
+}
+html.ios-standalone .story-viewer,
+html.ios-standalone .lightbox {
+  height: 100vh;
+}
+html.ios-standalone body.dm-screen {
+  height: var(--vvh, 100vh) !important;
+}
+html.ios-standalone body.dm-screen main#view {
+  height: calc(var(--vvh, 100vh) - var(--bar-h) - var(--top-offset));
+}
+@media (display-mode: standalone) { :root { --ios-pad: 2px; } }
+/* Native Swift WKWebView IPA has zero Safari status-bar blur and native full-screen WKWebView bounds! */
+html.native-ios { --ios-pad: 0px !important; --tab-safe: var(--safe-bottom) !important; }
 a { color: var(--link); text-decoration: none; }
 button { font: inherit; cursor: pointer; }
 img, video { display: block; }
@@ -331,7 +367,7 @@ main#view {
   max-width: var(--max); margin: 0 auto; overflow: hidden;
 }
 .tab-pager {
-  position: absolute; top: 0; left: 0; right: 0; bottom: calc(var(--tab) + var(--safe-bottom));
+  position: absolute; top: 0; left: 0; right: 0; bottom: calc(var(--tab) + var(--tab-safe));
   z-index: 1; overflow: hidden;
   background:
     repeating-linear-gradient(0deg, var(--linen) 0 1px, transparent 1px 3px),
@@ -356,7 +392,7 @@ main#view {
   position: absolute; inset: 0; pointer-events: none;
 }
 .nav-layer {
-  position: absolute; top: 0; left: 0; right: 0; bottom: calc(var(--tab) + var(--safe-bottom));
+  position: absolute; top: 0; left: 0; right: 0; bottom: calc(var(--tab) + var(--tab-safe));
   z-index: 10; pointer-events: auto;
   overflow-y: auto; overflow-x: hidden; scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -408,8 +444,8 @@ body.dm-screen main#view {
 /* ---------- Bottom tab bar ---------- */
 .tabbar {
   position: fixed; inset: auto 0 0 0; z-index: 20;
-  height: calc(var(--tab) + var(--safe-bottom));
-  padding-bottom: var(--safe-bottom);
+  height: calc(var(--tab) + var(--tab-safe));
+  padding-bottom: var(--tab-safe);
   display: flex; justify-content: center;
   background: var(--noise), linear-gradient(var(--tab-hi), var(--tab-lo));
   border-top: 1px solid var(--bar-edge);
@@ -1307,7 +1343,7 @@ body.kb-open .comment-dock { bottom: 0; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .toast {
-  position: fixed; left: 50%; bottom: calc(var(--tab) + 18px + var(--safe-bottom)); transform: translate(-50%, 20px);
+  position: fixed; left: 50%; bottom: calc(var(--tab) + 18px + var(--tab-safe)); transform: translate(-50%, 20px);
   background: rgba(30,30,32,.95); color: #f4f4f5; padding: 9px 16px; border-radius: 18px;
   border: 1px solid rgba(255,255,255,.08);
   opacity: 0; pointer-events: none; transition: .25s; z-index: 140; font-size: 13px; white-space: nowrap;
@@ -1353,6 +1389,21 @@ body.kb-open .comment-dock { bottom: 0; }
   background: var(--input-bg); border: 1px solid var(--line-soft);
 }
 .push-note-box b { color: var(--text); }
+.push-prompt-head {
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px;
+  margin-bottom: 14px;
+}
+.push-prompt-ico {
+  width: 56px; height: 56px; border-radius: 16px;
+  background: linear-gradient(180deg, var(--cam-hi), var(--cam) 55%, var(--cam-lo));
+  border: 1px solid var(--cam-border);
+  box-shadow: var(--cam-inner), 0 6px 16px rgba(59, 42, 31, .28);
+  color: #fffaf3; display: flex; align-items: center; justify-content: center;
+}
+.push-prompt-ico svg { width: 28px; height: 28px; }
+.push-prompt-head h3 { margin: 0; font-size: 18px; color: var(--text); }
+.push-prompt-head p { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
+.push-prompt-acts { display: flex; flex-direction: column; gap: 8px; }
 
 /* ---------- v3 Polish: Avatar Cropper, Lightbox, Autocomplete, Skeletons, DM Hearts & Typing ---------- */
 .crop-circle-wrap {

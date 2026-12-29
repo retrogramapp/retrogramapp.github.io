@@ -1,8 +1,8 @@
 // Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
 // close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=21';
-import { primeCachedBlob } from './media-cache.js?v=21';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=22';
+import { primeCachedBlob } from './media-cache.js?v=22';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
@@ -1288,8 +1288,10 @@ export const api = {
         const row = p.new;
         if (!row || row.sender_id === myId) return;
         const u = await getActor(row.sender_id);
-        const body = (row.body || '').trim() || (row.image_url ? '📷 Sent a photo' : row.shared_post_id ? '📎 Shared a post' : 'Sent a message');
-        onEvent({ kind: 'dm', title: `@${u?.username || 'Someone'}`, body, avatarUrl: u?.avatar_url, url: `/direct/${row.sender_id}`, actorId: row.sender_id });
+        const who = `@${u?.username || 'Someone'}`;
+        const txt = (row.body || '').trim();
+        const body = txt ? `${who}: ${txt}` : (row.image_url ? `${who} sent a photo` : row.shared_post_id ? `${who} shared a post` : `${who} sent a message`);
+        onEvent({ kind: 'dm', title: 'Retrogram', body, avatarUrl: u?.avatar_url, url: `/direct/${row.sender_id}`, actorId: row.sender_id });
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'group_messages' }, async p => {
         const row = p.new;
@@ -1299,20 +1301,24 @@ export const api = {
           sb.from('group_chats').select('id, name').eq('id', row.group_id).maybeSingle(),
         ]);
         if (!gRes.data) return;
-        const preview = (row.body || '').trim() || (row.image_url ? '📷 Sent a photo' : row.shared_post_id ? '📎 Shared a post' : 'Sent a message');
-        onEvent({ kind: 'group', title: gRes.data.name, body: `@${u?.username || 'Someone'}: ${preview}`, avatarUrl: u?.avatar_url, url: `/group/${row.group_id}`, groupId: row.group_id });
+        const who = `@${u?.username || 'Someone'}`;
+        const txt = (row.body || '').trim();
+        const body = txt
+          ? `${who} in ${gRes.data.name}: ${txt}`
+          : (row.image_url ? `${who} sent a photo in ${gRes.data.name}` : row.shared_post_id ? `${who} shared a post in ${gRes.data.name}` : `${who} sent a message in ${gRes.data.name}`);
+        onEvent({ kind: 'group', title: 'Retrogram', body, avatarUrl: u?.avatar_url, url: `/group/${row.group_id}`, groupId: row.group_id });
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'follow_requests', filter: `target_id=eq.${myId}` }, async p => {
         const row = p.new;
         if (!row || row.requester_id === myId) return;
         const u = await getActor(row.requester_id);
-        onEvent({ kind: 'request', title: 'Follow Request', body: `@${u?.username || 'Someone'} requested to follow you`, avatarUrl: u?.avatar_url, url: '/requests' });
+        onEvent({ kind: 'request', title: 'Retrogram', body: `@${u?.username || 'Someone'} requested to follow you`, avatarUrl: u?.avatar_url, url: '/requests' });
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'follows', filter: `following_id=eq.${myId}` }, async p => {
         const row = p.new;
         if (!row || row.follower_id === myId) return;
         const u = await getActor(row.follower_id);
-        onEvent({ kind: 'follow', title: 'New Follower', body: `@${u?.username || 'Someone'} started following you`, avatarUrl: u?.avatar_url, url: u ? `/u/${u.username}` : '/activity' });
+        onEvent({ kind: 'follow', title: 'Retrogram', body: `@${u?.username || 'Someone'} started following you`, avatarUrl: u?.avatar_url, url: u ? `/u/${u.username}` : '/activity' });
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'likes' }, async p => {
         const row = p.new;
@@ -1328,7 +1334,7 @@ export const api = {
         const { data: post } = await sb.from('posts').select('id, user_id').eq('id', row.post_id).maybeSingle();
         if (!post || post.user_id !== myId) return;
         const u = await getActor(row.user_id);
-        onEvent({ kind: 'comment', title: `@${u?.username || 'Someone'}`, body: `commented: ${(row.body || '').slice(0, 90)}`, avatarUrl: u?.avatar_url, url: `/p/${row.post_id}` });
+        onEvent({ kind: 'comment', title: 'Retrogram', body: `@${u?.username || 'Someone'} commented: ${(row.body || '').slice(0, 90)}`, avatarUrl: u?.avatar_url, url: `/p/${row.post_id}` });
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'post_tags', filter: `tagged_user_id=eq.${myId}` }, async p => {
         const row = p.new;

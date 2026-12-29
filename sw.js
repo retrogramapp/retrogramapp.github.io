@@ -1,5 +1,5 @@
 // Retrogram PWA service worker: fast shell caching for iOS Home Screen launch
-const CACHE = 'retrogram-shell-v21';
+const CACHE = 'retrogram-shell-v22';
 const MEDIA_CACHE = 'retrogram-media-v1';
 const SHELL = [
   './',
@@ -73,6 +73,8 @@ self.addEventListener('fetch', e => {
 });
 
 // Web Push Notifications (free iOS 16.4+ Home Screen PWA + desktop browsers)
+// Always use title "Retrogram" so iOS hides the redundant "from Retrogram" line
+// and displays a clean 2-line layout: Retrogram on top, info on the bottom.
 self.addEventListener('push', e => {
   let data = { title: 'Retrogram', body: 'New activity on Retrogram', url: '#/', tag: 'retrogram' };
   try {
@@ -80,9 +82,14 @@ self.addEventListener('push', e => {
   } catch {
     if (e.data) data.body = e.data.text() || data.body;
   }
+  const rawTitle = String(data.title || '').trim();
+  let body = String(data.body || '').trim();
+  if (rawTitle && rawTitle.toLowerCase() !== 'retrogram' && !body.toLowerCase().startsWith(rawTitle.toLowerCase())) {
+    body = body ? `${rawTitle}: ${body}` : rawTitle;
+  }
   e.waitUntil(
-    self.registration.showNotification(data.title || 'Retrogram', {
-      body: data.body || '',
+    self.registration.showNotification('Retrogram', {
+      body: body || 'New activity on Retrogram',
       icon: data.icon || './img/icon-192.png',
       badge: data.badge || './img/icon-192.png',
       tag: data.tag || 'retrogram',

@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=21';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=21';
+import { api, DEMO } from './api.js?v=22';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=22';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=21';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=21';
+} from './filters.js?v=22';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=22';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -204,6 +204,79 @@ async function syncExistingPushSub() {
   try {
     const sub = await getCurrentPushSub();
     if (sub) await api.savePushSubscription(sub);
+  } catch {}
+}
+
+let pushPromptChecked = false;
+function openPushOptInModal({ isDenied = false } = {}) {
+  if (!$modal.hidden || $('.story-viewer') || document.body.classList.contains('auth-page')) return;
+  try {
+    localStorage.setItem('rg-push-prompt-last', String(Date.now()));
+    localStorage.setItem('rg-push-prompt-opens', '0');
+  } catch {}
+  const bellSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a1.6 1.6 0 0 1 1.6 1.6v.6A6.8 6.8 0 0 1 18.8 10.8v4.5l2.3 2.7v1.2H2.9V18l2.3-2.7v-4.5A6.8 6.8 0 0 1 10.4 4.2v-.6A1.6 1.6 0 0 1 12 2zm-2.6 18.4h5.2a2.6 2.6 0 0 1-5.2 0z"/></svg>';
+  const card = openModalCard(isDenied ? `
+    <div class="push-prompt-head">
+      <div class="push-prompt-ico">${bellSvg}</div>
+      <h3>Notifications Are Off</h3>
+      <p>To get alerts for messages, likes, comments, and follow requests, open <b>iPhone Settings → Notifications → Retrogram</b> and switch <b>Allow Notifications</b> on.</p>
+    </div>
+    <div class="push-prompt-acts">
+      <button type="button" class="btn primary wide" id="pp-ok">Got It</button>
+    </div>` : `
+    <div class="push-prompt-head">
+      <div class="push-prompt-ico">${bellSvg}</div>
+      <h3>Turn on Notifications</h3>
+      <p>Get instant lock-screen alerts when friends message you, like or comment on your photos, or send a follow request.</p>
+    </div>
+    <div class="push-prompt-acts">
+      <button type="button" class="btn primary wide" id="pp-allow">Enable Notifications</button>
+      <button type="button" class="btn wide" id="pp-later">Not Now</button>
+    </div>`);
+  $('#pp-ok', card)?.addEventListener('click', closeModal);
+  $('#pp-later', card)?.addEventListener('click', closeModal);
+  $('#pp-allow', card)?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Enabling…';
+    try {
+      await enableWebPush();
+      haptic('success');
+      closeModal();
+      toast('Notifications enabled!');
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'Enable Notifications';
+      toast(err.message);
+    }
+  });
+}
+
+async function maybePromptForPush() {
+  if (pushPromptChecked || DEMO || !api.currentUser()) return;
+  if (getPushEnv() !== 'supported') return;
+  pushPromptChecked = true;
+  try {
+    const perm = Notification.permission;
+    if (perm === 'granted') {
+      const sub = await getCurrentPushSub();
+      if (sub) return; // Already enabled & subscribed!
+    }
+    const last = Number(localStorage.getItem('rg-push-prompt-last') || '0');
+    const opens = Number(localStorage.getItem('rg-push-prompt-opens') || '0') + 1;
+    localStorage.setItem('rg-push-prompt-opens', String(opens));
+
+    const firstTime = !last;
+    const elapsedMs = Date.now() - last;
+    const shouldRemind = perm === 'denied'
+      ? elapsedMs >= 10 * 86400e3
+      : (firstTime || opens >= 4 || elapsedMs >= 3 * 86400e3);
+
+    if (!shouldRemind) return;
+    setTimeout(() => {
+      if (!api.currentUser() || document.body.classList.contains('auth-page')) return;
+      openPushOptInModal({ isDenied: perm === 'denied' });
+    }, 1100);
   } catch {}
 }
 
@@ -5359,8 +5432,8 @@ async function viewEdit(t) {
   });
   $('#preview-banner')?.addEventListener('click', () => {
     showPushBanner({
-      title: `@${me.username}`,
-      body: 'Live notifications are working! Tap to open Direct.',
+      title: 'Retrogram',
+      body: `@${me.username}: Live notifications are working! Tap to open Direct.`,
       avatarUrl: me.avatar_url,
       url: '/direct',
     });
@@ -5869,6 +5942,7 @@ async function viewSignup(t) {
       globalDmUnsub = api.subscribeDirect(() => { checkDirectBadge(); preloadDirectInbox(); });
       globalNotifUnsub = api.subscribeLiveNotifications(handleLiveNotification);
       syncExistingPushSub();
+      maybePromptForPush();
     }
   };
   bindGlobalSubs(api.currentUser());
