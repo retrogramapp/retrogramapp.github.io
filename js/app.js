@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=24';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=24';
+import { api, DEMO } from './api.js?v=25';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=25';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=24';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=24';
+} from './filters.js?v=25';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=25';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -254,6 +254,7 @@ function openPushOptInModal({ isDenied = false } = {}) {
 
 async function maybePromptForPush() {
   if (pushPromptChecked || DEMO || !api.currentUser()) return;
+  if (document.body.classList.contains('auth-page') || currentPath() === '/setup-avatar') return;
   if (getPushEnv() !== 'supported') return;
   pushPromptChecked = true;
   try {
@@ -2448,7 +2449,6 @@ const routes = [
   [/^\/$/, viewFeed],
   [/^\/explore$/, viewExplore],
   [/^\/activity$/, viewActivity],
-  [/^\/requests$/, viewFollowRequests],
   [/^\/direct$/, viewDirectInbox],
   [/^\/direct\/([^/]+)$/, viewDirectThread],
   [/^\/group\/([^/]+)$/, viewGroupThread],
@@ -2464,7 +2464,22 @@ const routes = [
   [/^\/p\/([^/]+)$/, viewPost],
   [/^\/login$/, viewLogin],
   [/^\/signup$/, viewSignup],
+  [/^\/setup-avatar$/, viewOnboardingAvatar],
 ];
+
+const avatarSkipKey = uid => `rg-avatar-skip-${uid}`;
+function shouldOfferAvatarSetup(me) {
+  if (!me || me.avatar_url) return false;
+  try { return localStorage.getItem(avatarSkipKey(me.id)) !== '1'; } catch { return false; }
+}
+function dataUrlToBlob(dataUrl) {
+  const [hdr, b64] = String(dataUrl).split(',');
+  const mime = (hdr.match(/data:([^;]+)/) || [])[1] || 'image/jpeg';
+  const bin = atob(b64 || '');
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: mime });
+}
 
 async function route() {
   if (suppressHashCount > 0) return;
@@ -2475,13 +2490,19 @@ async function route() {
   closeModal();
 
   let path = currentPath();
+  if (path === '/requests') path = '/activity';
   const me = api.currentUser();
-  const isAuthPage = path === '/login' || path === '/signup';
+  const isLoginOrSignup = path === '/login' || path === '/signup';
+  const isAvatarSetup = path === '/setup-avatar';
 
-  if (!me && !isAuthPage) return go('/login');
-  if (me && isAuthPage) return go('/');
+  if (!me && !isLoginOrSignup) return go('/login');
+  if (me && isLoginOrSignup) {
+    const justAuthed = (() => { try { return sessionStorage.getItem('rg-just-authed') === '1'; } catch { return false; } })();
+    if (justAuthed && shouldOfferAvatarSetup(me)) return go('/setup-avatar');
+    return go('/');
+  }
 
-  if (isAuthPage) {
+  if (isLoginOrSignup || (me && isAvatarSetup)) {
     routedAs = null;
     clearNavStackImmediate();
     tabStates.forEach(s => { try { s.cleanup?.(); } catch {} });
@@ -2491,17 +2512,21 @@ async function route() {
     document.body.classList.remove('dm-screen');
     $authHost.hidden = false;
     const ctx = makeAuthCtx();
-    if (path === '/signup') viewSignup(ctx); else viewLogin(ctx);
+    if (isAvatarSetup) viewOnboardingAvatar(ctx);
+    else if (path === '/signup') viewSignup(ctx);
+    else viewLogin(ctx);
     return;
   }
 
   document.body.classList.remove('auth-page');
   $authHost.hidden = true;
   $authHost.innerHTML = '';
+  try { sessionStorage.removeItem('rg-just-authed'); } catch {}
 
   // Mount ALL 5 persistent tabs + preload Direct Inbox ONCE per user session!
   const firstBoot = routedAs !== me.id || tabStates.length !== 5;
   if (firstBoot) mountAllTabs(me);
+  maybePromptForPush();
 
   // Navigating to one of the 5 root tabs? Never reload — glide straight to it!
   const tabs = getRootTabs();
@@ -3637,27 +3662,38 @@ async function viewFollowList(ctx, username, which) {
 }
 
 // ---------------------------------------------------------------
-// Activity: Your Notifications + Follow Requests (Preloaded on boot!)
+// Activity: Notifications + Inline Follow Requests (Accept / Hide -> Follow Back)
 // ---------------------------------------------------------------
 async function viewActivity(ctx) {
   let latestTs = null;
   let lastReqCount = 0;
   let lastSig = '';
 
+  const followBackBtn = (uid, isFollowing, isRequested) => {
+    if (isFollowing) return `<button type="button" class="btn sm act-fb-btn" data-follow-back="${esc(uid)}" data-state="following">Following</button>`;
+    if (isRequested) return `<button type="button" class="btn sm act-fb-btn" data-follow-back="${esc(uid)}" data-state="requested">Requested</button>`;
+    return `<button type="button" class="btn sm primary act-fb-btn" data-follow-back="${esc(uid)}" data-state="none">Follow Back</button>`;
+  };
+
   const renderActivity = (items, reqs) => {
-    latestTs = items[0]?.created_at || new Date().toISOString();
+    latestTs = items[0]?.created_at || reqs[0]?.created_at || new Date().toISOString();
     lastReqCount = reqs.length;
     if (ctx.isVisible()) {
       try { localStorage.setItem(seenKey(), latestTs); } catch {}
       $('#activity-dot').hidden = reqs.length === 0;
     }
 
-    const reqBanner = reqs.length ? `
-      <a class="req-banner" href="#/requests">
-        <span class="req-count">${reqs.length}</span>
-        <span>Follow Requests</span>
-        <span class="muted">Approve or ignore ›</span>
-      </a>` : '';
+    const reqRows = reqs.map(r => `
+      <div class="activity-row req-row" data-req-uid="${esc(r.user.id)}" data-following="${r.is_following ? '1' : '0'}" data-requested="${r.is_requested ? '1' : '0'}">
+        <a href="#/u/${esc(r.user.username)}">${avatar(r.user, 38)}</a>
+        <div class="act-req-body">
+          <p class="req-msg">${userLink(r.user)} requested to follow you. <span class="ago">${timeAgo(r.created_at)}</span></p>
+          <div class="req-inline-acts">
+            <button type="button" class="btn sm primary" data-req-accept="${esc(r.user.id)}">Accept</button>
+            <button type="button" class="btn sm" data-req-hide="${esc(r.user.id)}">Hide</button>
+          </div>
+        </div>
+      </div>`).join('');
 
     const row = i => {
       const who = userLink(i.user);
@@ -3667,21 +3703,109 @@ async function viewActivity(ctx) {
         : `${who} started following you.`;
       const right = i.post
         ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
-        : '';
+        : i.type === 'follow'
+          ? followBackBtn(i.user.id, i.is_following, i.is_requested)
+          : '';
       return `<div class="activity-row">
         <a href="#/u/${esc(i.user.username)}">${avatar(i.user, 36)}</a>
         <p>${text} <span class="ago">${timeAgo(i.created_at)}</span></p>${right}</div>`;
     };
 
-    paint(ctx, `${reqBanner}<div class="list">${items.length ? items.map(row).join('')
-      : '<div class="empty small"><p>When people like, comment, tag you, or follow you, it’ll appear here.</p></div>'}</div>`);
+    const hasAny = reqs.length > 0 || items.length > 0;
+    paint(ctx, `<div class="list" id="act-list">${hasAny
+      ? `${reqRows}${items.map(row).join('')}`
+      : '<div class="empty small"><p>When people like, comment, tag you, or request to follow you, it’ll appear here.</p></div>'}</div>`);
+
+    const listEl = ctx.$('#act-list');
+    listEl?.addEventListener('click', async e => {
+      const acc = e.target.closest('[data-req-accept]');
+      const hide = e.target.closest('[data-req-hide]');
+      const fb = e.target.closest('[data-follow-back]');
+
+      if (acc) {
+        const uid = acc.dataset.reqAccept;
+        const rowEl = acc.closest('.req-row');
+        acc.disabled = true;
+        try {
+          await api.approveFollowRequest(uid);
+          haptic('success');
+          lastReqCount = Math.max(0, lastReqCount - 1);
+          $('#activity-dot').hidden = lastReqCount === 0;
+          if (rowEl) {
+            const isFollowing = rowEl.dataset.following === '1';
+            const isRequested = rowEl.dataset.requested === '1';
+            const msgEl = $('.req-msg', rowEl);
+            const whoHtml = msgEl?.querySelector('a')?.outerHTML || 'Someone';
+            if (msgEl) msgEl.innerHTML = `${whoHtml} started following you. <span class="ago">now</span>`;
+            const acts = $('.req-inline-acts', rowEl);
+            if (acts) acts.innerHTML = followBackBtn(uid, isFollowing, isRequested);
+            rowEl.classList.remove('req-row');
+          }
+          refreshTab(4);
+          toast('Follow request accepted!');
+        } catch (err) {
+          acc.disabled = false;
+          toast(err.message);
+        }
+        return;
+      }
+
+      if (hide) {
+        const uid = hide.dataset.reqHide;
+        const rowEl = hide.closest('.req-row');
+        hide.disabled = true;
+        try {
+          await api.declineFollowRequest(uid);
+          haptic('light');
+          lastReqCount = Math.max(0, lastReqCount - 1);
+          $('#activity-dot').hidden = lastReqCount === 0;
+          rowEl?.remove();
+          if (!listEl.querySelector('.activity-row')) {
+            listEl.innerHTML = '<div class="empty small"><p>When people like, comment, tag you, or request to follow you, it’ll appear here.</p></div>';
+          }
+          toast('Request hidden');
+        } catch (err) {
+          hide.disabled = false;
+          toast(err.message);
+        }
+        return;
+      }
+
+      if (fb) {
+        const uid = fb.dataset.followBack;
+        const state = fb.dataset.state || 'none';
+        fb.disabled = true;
+        try {
+          if (state === 'none') {
+            const res = await api.follow(uid);
+            haptic('light');
+            const nextState = res?.status === 'following' ? 'following' : 'requested';
+            fb.dataset.state = nextState;
+            fb.className = 'btn sm act-fb-btn';
+            fb.textContent = nextState === 'following' ? 'Following' : 'Requested';
+            toast(nextState === 'following' ? 'Following back!' : 'Follow request sent');
+          } else {
+            await api.unfollow(uid);
+            haptic('light');
+            fb.dataset.state = 'none';
+            fb.className = 'btn sm primary act-fb-btn';
+            fb.textContent = 'Follow Back';
+            toast(state === 'requested' ? 'Request canceled' : 'Unfollowed');
+          }
+          refreshTab(4);
+        } catch (err) {
+          toast(err.message);
+        }
+        fb.disabled = false;
+      }
+    });
   };
 
   const load = async (silent = false) => {
     if (!silent && !lastSig) paint(ctx, spinner());
     const [items, reqs] = await Promise.all([api.getActivity(), api.getFollowRequests()]);
     if (!ctx.isAlive()) return;
-    const sig = `${reqs.length}|${items.map(i => `${i.type}:${i.created_at}`).join(',')}`;
+    const sig = `${reqs.map(r => r.user.id).join(',')}|${items.map(i => `${i.type}:${i.created_at}:${i.is_following ? 1 : 0}:${i.is_requested ? 1 : 0}`).join(',')}`;
     if (!silent || sig !== lastSig) {
       lastSig = sig;
       renderActivity(items, reqs);
@@ -3700,35 +3824,6 @@ async function viewActivity(ctx) {
   };
   ctx.refresh = () => load(true);
   await load(false);
-}
-
-async function viewFollowRequests(ctx) {
-  paint(ctx, spinner());
-  const reqs = await api.getFollowRequests();
-  if (!paint(ctx, `<h2 class="page-title">Follow Requests</h2>
-    <div class="list" id="req-list">${reqs.length ? reqs.map(r => `
-      <div class="user-row" data-uid="${esc(r.user.id)}">
-        <a class="user-row-main" href="#/u/${esc(r.user.username)}">
-          ${avatar(r.user, 40)}<span><b>${esc(r.user.username)}</b><small>${esc(r.user.full_name || '')}</small></span>
-        </a>
-        <div class="req-actions">
-          <button class="btn sm green" data-approve="${esc(r.user.id)}">Confirm</button>
-          <button class="btn sm" data-decline="${esc(r.user.id)}">Delete</button>
-        </div>
-      </div>`).join('')
-      : '<div class="empty small"><p>No pending follow requests.</p></div>'}</div>`)) return;
-
-  ctx.$('#req-list').addEventListener('click', async e => {
-    const app = e.target.closest('[data-approve]');
-    const dec = e.target.closest('[data-decline]');
-    if (app) {
-      try { await api.approveFollowRequest(app.dataset.approve); app.closest('.user-row').remove(); refreshTab(3); refreshTab(4); toast('Approved!'); }
-      catch (err) { toast(err.message); }
-    } else if (dec) {
-      try { await api.declineFollowRequest(dec.dataset.decline); dec.closest('.user-row').remove(); refreshTab(3); toast('Removed'); }
-      catch (err) { toast(err.message); }
-    }
-  });
 }
 
 // ---------------------------------------------------------------
@@ -5664,21 +5759,129 @@ async function viewLogin(t) {
     const btn = $('button', e.target);
     btn.disabled = true; $('#err').textContent = '';
     try {
-      await api.signIn({ email: $('#email').value.trim(), password: $('#password').value });
-      if (location.hash !== '#/') go('/');
+      const email = $('#email').value.trim();
+      try {
+        sessionStorage.setItem('rg-just-authed', '1');
+        sessionStorage.setItem('rg-auth-email', email.toLowerCase());
+      } catch {}
+      await api.signIn({ email, password: $('#password').value });
+      if (api.currentUser() && shouldOfferAvatarSetup(api.currentUser())) go('/setup-avatar');
+      else if (location.hash !== '#/') go('/');
     } catch (err) {
+      try { sessionStorage.removeItem('rg-just-authed'); } catch {}
       $('#err').textContent = err.message;
       btn.disabled = false;
     }
   });
 }
 
+async function viewOnboardingAvatar(t) {
+  const me = api.currentUser();
+  if (!me) return go('/login');
+  let avatarBlob = null;
+  const camSvg = '<svg class="auth-avatar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
+  paint(t, authShell(`
+    <div class="setup-av-card">
+      <button type="button" class="setup-av-ring" id="setup-av-btn" aria-label="Choose profile photo">
+        <span id="setup-av-inner">${camSvg}</span>
+        <span class="auth-avatar-plus">+</span>
+      </button>
+      <input type="file" id="setup-av-file" accept="image/*" hidden>
+      <h2>Add a Profile Photo</h2>
+      <p>Choose a photo so friends recognize you on ${esc(APP_NAME)}.</p>
+      <div class="setup-av-acts">
+        <button type="button" class="btn primary auth-btn" id="setup-av-primary" style="margin-top:0">Choose Photo</button>
+        <button type="button" class="btn wide" id="setup-av-change" hidden>Choose Different Photo</button>
+        <button type="button" class="btn wide" id="setup-av-skip">Skip for Now</button>
+      </div>
+      <p class="err" id="err"></p>
+    </div>`));
+
+  const fileInp = $('#setup-av-file');
+  const ring = $('#setup-av-btn');
+  const inner = $('#setup-av-inner');
+  const primaryBtn = $('#setup-av-primary');
+  const changeBtn = $('#setup-av-change');
+  const skipBtn = $('#setup-av-skip');
+
+  const pickPhoto = () => fileInp.click();
+  ring.addEventListener('click', pickPhoto);
+  changeBtn.addEventListener('click', pickPhoto);
+
+  // If the user already picked a profile photo during Sign Up before confirming email, pre-fill it cleanly!
+  const authEmail = (() => { try { return sessionStorage.getItem('rg-auth-email') || ''; } catch { return ''; } })();
+  const pendingKey = authEmail ? `rg-pending-avatar:${authEmail}` : '';
+  const pendingData = pendingKey ? (() => { try { return localStorage.getItem(pendingKey); } catch { return null; } })() : null;
+  if (pendingData) {
+    try {
+      avatarBlob = dataUrlToBlob(pendingData);
+      ring.classList.add('has-pic');
+      inner.innerHTML = `<img src="${pendingData}" alt="Profile preview">`;
+      primaryBtn.textContent = 'Save & Continue';
+      changeBtn.hidden = false;
+    } catch {}
+  }
+
+  fileInp.addEventListener('change', e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    openAvatarCropper(f, (blob, previewUrl) => {
+      avatarBlob = blob;
+      ring.classList.add('has-pic');
+      inner.innerHTML = `<img src="${previewUrl}" alt="Profile preview">`;
+      primaryBtn.textContent = 'Save & Continue';
+      changeBtn.hidden = false;
+    });
+  });
+
+  primaryBtn.addEventListener('click', async () => {
+    if (!avatarBlob) return pickPhoto();
+    primaryBtn.disabled = true;
+    primaryBtn.textContent = 'Saving…';
+    $('#err').textContent = '';
+    try {
+      await api.updateProfile({
+        fullName: me.full_name, bio: me.bio, website: me.website, avatarBlob,
+      });
+      try {
+        localStorage.setItem(avatarSkipKey(me.id), '1');
+        if (pendingKey) localStorage.removeItem(pendingKey);
+        sessionStorage.removeItem('rg-just-authed');
+        sessionStorage.removeItem('rg-auth-email');
+      } catch {}
+      haptic('success');
+      toast('Profile photo saved!');
+      go('/');
+    } catch (err) {
+      $('#err').textContent = err.message;
+      primaryBtn.disabled = false;
+      primaryBtn.textContent = 'Save & Continue';
+    }
+  });
+
+  skipBtn.addEventListener('click', () => {
+    try { localStorage.setItem(avatarSkipKey(me.id), '1'); sessionStorage.removeItem('rg-just-authed'); } catch {}
+    go('/');
+  });
+}
+
 async function viewSignup(t) {
+  let signupAvatarBlob = null;
+  const camSvg = '<svg class="auth-avatar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
   paint(t, authShell(`
     <form id="signup" class="auth-form">
+      <div class="auth-avatar-pick">
+        <button type="button" class="auth-avatar-ring" id="su-av-btn" aria-label="Add profile photo (optional)">
+          <span id="su-av-inner">${camSvg}</span>
+          <span class="auth-avatar-plus">+</span>
+        </button>
+        <input type="file" id="su-av-file" accept="image/*" hidden>
+        <div class="auth-avatar-lbl" id="su-av-lbl">Add profile photo (optional)</div>
+      </div>
       <div class="auth-fields">
         <input id="email" type="email" placeholder="Email" autocomplete="email" required>
-        <input id="full-name" placeholder="Full name" maxlength="60" autocomplete="name">
+        <input id="full-name" placeholder="Name" maxlength="60" autocomplete="name">
         <input id="username" placeholder="Username" maxlength="30" autocomplete="username" required
                autocapitalize="none" spellcheck="false">
         <div class="pw-wrap">
@@ -5695,6 +5898,26 @@ async function viewSignup(t) {
       <p class="err" id="err"></p>
     </form>
     <p class="switch">Have an account? <a href="#/login">Log in</a></p>`));
+
+  const suRing = $('#su-av-btn'), suInner = $('#su-av-inner'), suFile = $('#su-av-file'), suLbl = $('#su-av-lbl');
+  suRing.addEventListener('click', () => suFile.click());
+  suFile.addEventListener('change', e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    openAvatarCropper(f, (blob, previewUrl) => {
+      signupAvatarBlob = blob;
+      suRing.classList.add('has-pic');
+      suInner.innerHTML = `<img src="${previewUrl}" alt="Profile preview">`;
+      suLbl.innerHTML = 'Profile photo ready <button type="button" class="auth-avatar-rm" id="su-av-rm">Remove</button>';
+      $('#su-av-rm')?.addEventListener('click', () => {
+        signupAvatarBlob = null;
+        suRing.classList.remove('has-pic');
+        suInner.innerHTML = camSvg;
+        suLbl.textContent = 'Add profile photo (optional)';
+      });
+    });
+  });
 
   $('#pw-toggle').addEventListener('click', e => {
     const p = $('#password');
@@ -5722,15 +5945,36 @@ async function viewSignup(t) {
     btn.disabled = true;
     try {
       const email = $('#email').value.trim();
-      const res = await api.signUp({
-        email, password: $('#password').value, username, fullName: $('#full-name').value.trim(),
-      });
+      const fullName = $('#full-name').value.trim();
+      try { sessionStorage.setItem('rg-just-authed', '1'); } catch {}
+      const res = await api.signUp({ email, password: $('#password').value, username, fullName });
       if (res.needsConfirm) {
+        if (signupAvatarBlob) {
+          try {
+            const reader = new FileReader();
+            const dataUrl = await new Promise(r => { reader.onload = () => r(reader.result); reader.readAsDataURL(signupAvatarBlob); });
+            if (typeof dataUrl === 'string' && dataUrl.length < 350000) {
+              localStorage.setItem(`rg-pending-avatar:${email.toLowerCase()}`, dataUrl);
+            }
+          } catch {}
+        }
+        try { sessionStorage.removeItem('rg-just-authed'); } catch {}
         paint(t, authShell(`<div class="auth-form"><p class="confirm">
           Almost done! We sent a link to <b>${esc(email)}</b>. Click it to confirm your account, then log in.</p>
           <a class="btn primary auth-btn" href="#/login">Back to log in</a></div>`));
-      } else if (location.hash !== '#/') go('/');
+      } else {
+        const me = api.currentUser();
+        if (me && signupAvatarBlob) {
+          try {
+            await api.updateProfile({ fullName, avatarBlob: signupAvatarBlob });
+            localStorage.setItem(avatarSkipKey(me.id), '1');
+          } catch {}
+        }
+        if (api.currentUser() && shouldOfferAvatarSetup(api.currentUser())) go('/setup-avatar');
+        else if (location.hash !== '#/') go('/');
+      }
     } catch (ex) {
+      try { sessionStorage.removeItem('rg-just-authed'); } catch {}
       err.textContent = ex.message;
       btn.disabled = false;
     }

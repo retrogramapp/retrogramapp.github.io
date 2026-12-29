@@ -303,8 +303,13 @@ export const api = {
   },
   async getFollowRequests() {
     requireMe();
+    const mySet = new Set(db.follows.filter(f => f.follower_id === me.id).map(f => f.following_id));
+    const sentSet = new Set(db.follow_requests.filter(r => r.requester_id === me.id).map(r => r.target_id));
     return db.follow_requests.filter(r => r.target_id === me.id).sort(newest)
-      .map(r => ({ created_at: r.created_at, user: pub(userById(r.requester_id)) })).filter(r => r.user);
+      .map(r => {
+        const u = pub(userById(r.requester_id));
+        return u ? { created_at: r.created_at, user: u, is_following: mySet.has(u.id), is_requested: sentSet.has(u.id) } : null;
+      }).filter(Boolean);
   },
   async approveFollowRequest(requesterId) {
     requireMe();
@@ -525,11 +530,16 @@ export const api = {
   async getActivity() {
     requireMe();
     const mine = new Map(db.posts.filter(p => p.user_id === me.id).map(p => [p.id, p]));
+    const mySet = new Set(db.follows.filter(f => f.follower_id === me.id).map(f => f.following_id));
+    const sentSet = new Set(db.follow_requests.filter(r => r.requester_id === me.id).map(r => r.target_id));
     const postOf = id => { const p = mine.get(id); return { id: p.id, image_url: p.image_url, user_id: p.user_id }; };
     return [
       ...db.likes.filter(l => mine.has(l.post_id) && l.user_id !== me.id).map(l => ({ type: 'like', created_at: l.created_at || mine.get(l.post_id).created_at, user: pub(userById(l.user_id)), post: postOf(l.post_id) })),
       ...db.comments.filter(c => mine.has(c.post_id) && c.user_id !== me.id).map(c => ({ type: 'comment', body: c.body, created_at: c.created_at, user: pub(userById(c.user_id)), post: postOf(c.post_id) })),
-      ...db.follows.filter(f => f.following_id === me.id).map(f => ({ type: 'follow', created_at: f.created_at || ago(60 * 24 * 7), user: pub(userById(f.follower_id)) })),
+      ...db.follows.filter(f => f.following_id === me.id).map(f => ({
+        type: 'follow', created_at: f.created_at || ago(60 * 24 * 7), user: pub(userById(f.follower_id)),
+        is_following: mySet.has(f.follower_id), is_requested: sentSet.has(f.follower_id),
+      })),
       ...db.post_tags.filter(t => t.tagged_user_id === me.id).map(t => { const p = db.posts.find(x => x.id === t.post_id); return p && p.user_id !== me.id ? { type: 'tag', created_at: t.created_at, user: pub(userById(p.user_id)), post: { id: p.id, image_url: p.image_url } } : null; }).filter(Boolean),
     ].filter(i => i.user).sort(newest).slice(0, 60);
   },

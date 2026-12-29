@@ -1,8 +1,8 @@
 // Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
 // close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=24';
-import { primeCachedBlob } from './media-cache.js?v=24';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=25';
+import { primeCachedBlob } from './media-cache.js?v=25';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
@@ -307,10 +307,19 @@ export const api = {
 
   async getFollowRequests() {
     requireMe();
-    const rows = chk(await sb.from('follow_requests')
-      .select(`created_at, user:profiles!follow_requests_requester_id_fkey(${USER_COLS})`)
-      .eq('target_id', me.id).order('created_at', { ascending: false }));
-    return rows.filter(r => r.user);
+    const [reqRes, myFollowing, mySentReqs] = await Promise.all([
+      sb.from('follow_requests')
+        .select(`created_at, user:profiles!follow_requests_requester_id_fkey(${USER_COLS})`)
+        .eq('target_id', me.id).order('created_at', { ascending: false }),
+      getMyFollowingSet(),
+      sb.from('follow_requests').select('target_id').eq('requester_id', me.id),
+    ]);
+    const sentSet = new Set(chk(mySentReqs).map(r => r.target_id));
+    return chk(reqRes).filter(r => r.user).map(r => ({
+      ...r,
+      is_following: myFollowing.has(r.user.id),
+      is_requested: sentSet.has(r.user.id),
+    }));
   },
 
   async approveFollowRequest(requesterId) {
@@ -712,7 +721,7 @@ export const api = {
 
   async getActivity() {
     requireMe();
-    const [likes, comments, follows, tags] = await Promise.all([
+    const [likes, comments, follows, tags, myFollowing, mySentReqs] = await Promise.all([
       sb.from('likes').select(`created_at, user:profiles!likes_user_id_fkey(${USER_COLS}), post:posts!likes_post_id_fkey!inner(id, image_url, user_id)`)
         .eq('post.user_id', me.id).neq('user_id', me.id).order('created_at', { ascending: false }).limit(40),
       sb.from('comments').select(`body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS}), post:posts!comments_post_id_fkey!inner(id, image_url, user_id)`)
@@ -721,11 +730,19 @@ export const api = {
         .eq('following_id', me.id).order('created_at', { ascending: false }).limit(40),
       sb.from('post_tags').select(`created_at, post:posts!post_tags_post_id_fkey!inner(id, image_url, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .eq('tagged_user_id', me.id).order('created_at', { ascending: false }).limit(20),
+      getMyFollowingSet(),
+      sb.from('follow_requests').select('target_id').eq('requester_id', me.id),
     ]);
+    const sentSet = new Set(chk(mySentReqs).map(r => r.target_id));
     const items = [
       ...chk(likes).map(r => ({ type: 'like', ...r })),
       ...chk(comments).map(r => ({ type: 'comment', ...r })),
-      ...chk(follows).map(r => ({ type: 'follow', ...r })),
+      ...chk(follows).filter(r => r.user).map(r => ({
+        type: 'follow',
+        ...r,
+        is_following: myFollowing.has(r.user.id),
+        is_requested: sentSet.has(r.user.id),
+      })),
       ...chk(tags).filter(r => r.post?.user && r.post.user.id !== me.id)
         .map(r => ({ type: 'tag', created_at: r.created_at, user: r.post.user, post: { id: r.post.id, image_url: r.post.image_url } })),
     ];
@@ -1312,7 +1329,7 @@ export const api = {
         const row = p.new;
         if (!row || row.requester_id === myId) return;
         const u = await getActor(row.requester_id);
-        onEvent({ kind: 'request', title: 'Retrogram', body: `@${u?.username || 'Someone'} requested to follow you`, avatarUrl: u?.avatar_url, url: '/requests' });
+        onEvent({ kind: 'request', title: 'Retrogram', body: `@${u?.username || 'Someone'} requested to follow you`, avatarUrl: u?.avatar_url, url: '/activity' });
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'follows', filter: `following_id=eq.${myId}` }, async p => {
         const row = p.new;
