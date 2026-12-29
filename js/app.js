@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=15';
-import { APP_NAME, TAGLINE } from './config.js?v=15';
+import { api, DEMO } from './api.js?v=16';
+import { APP_NAME, TAGLINE } from './config.js?v=16';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=15';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=15';
+} from './filters.js?v=16';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=16';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -3017,8 +3017,11 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, isMut
     const mine = m.sender_id === meId;
     const senderObj = isGroup ? m.sender : peer;
     const quoted = m.reply_to_id ? byId.get(m.reply_to_id) : null;
+    const quotedWho = quoted
+      ? (quoted.sender_id === meId ? 'You' : `@${quoted.sender?.username || peer?.username || 'friend'}`)
+      : '';
     const quoteHtml = quoted
-      ? `<div class="dm-quote">${esc(quoted.body || (quoted.image_url ? '📷 Photo' : '📎 Shared post'))}</div>` : '';
+      ? `<div class="dm-quote"><b>${esc(quotedWho)}</b><span>${esc(quoted.body || (quoted.image_url ? '📷 Photo' : '📎 Shared post'))}</span></div>` : '';
     const senderLbl = isGroup && !mine && !samePrev && m.sender
       ? `<div class="dm-sender-lbl">@${esc(m.sender.username)}</div>` : '';
     const shared = m.shared_post ? `
@@ -3027,10 +3030,10 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, isMut
         <span><b>@${esc(m.shared_post.user?.username || '')}</b> ${esc(m.shared_post.caption || 'View post')}</span>
       </a>` : '';
     const photo = m.image_url ? `<img class="dm-photo" data-zoom="${esc(m.image_url)}" ${csrcAttr(m.image_url)} decoding="async" alt="Photo">` : '';
-    const mediaOnly = !m.body && !quoted && !senderLbl && (!!m.image_url || !!m.shared_post);
+    const hasMedia = !!m.image_url || !!m.shared_post;
     const rx = m.reaction || (m.liked_by_recipient ? '❤️' : '');
     const heart = rx ? `<span class="dm-heart">${esc(rx === '♥' ? '❤️' : rx)}</span>` : '';
-    const tailHtml = !mediaOnly ? DM_TAIL_SVG : '';
+    const tailHtml = DM_TAIL_SVG;
 
     const avHtml = !mine
       ? `<div class="dm-mini-av ${sameNext ? 'ghost' : ''}">${!sameNext && senderObj ? `<a href="#/u/${esc(senderObj.username)}">${avatar(senderObj, 24)}</a>` : ''}</div>`
@@ -3040,7 +3043,7 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, isMut
       <div class="dm-row-msg ${mine ? 'me' : 'them'} ${samePrev ? 'grouped' : ''} ${rx ? 'has-rx' : ''} ${m.id === newestId ? 'pop-in' : ''}" data-rmid="${esc(m.id)}">
         <span class="dm-reply-hint" aria-hidden="true">${ICON.reply}</span>
         ${avHtml}
-        <div class="dm-bubble ${mine ? 'me' : 'them'} ${mediaOnly ? 'media-only' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
+        <div class="dm-bubble ${mine ? 'me' : 'them'} ${hasMedia ? 'has-media' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
           ${senderLbl}${quoteHtml}${shared}${photo}
           ${m.body ? `<div class="dm-txt">${esc(m.body)}</div>` : ''}
           ${tailHtml}
