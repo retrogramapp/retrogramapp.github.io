@@ -4,8 +4,9 @@
 
 // The app's name. Change it here and it updates everywhere.
 export const APP_NAME = 'Retrogram';
-export const APP_VERSION = 'v19';
+export const APP_VERSION = 'v20';
 export const TAGLINE = '';
+export const VAPID_PUBLIC_KEY = 'BKY1Hv51SIwDSplpjAzIW9DH2WHcKFiz7_m08tkyznTQ5qKw9iOXEqKEzlj1MWvQWgLOQ9CLVmzCiG2Au0GH240';
 
 // Paste your Supabase project's values here (Supabase dashboard >
 // Project Settings > API). The anon key is safe to put in a public

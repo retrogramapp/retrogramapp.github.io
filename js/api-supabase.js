@@ -1,8 +1,8 @@
 // Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
 // close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=19';
-import { primeCachedBlob } from './media-cache.js?v=19';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=20';
+import { primeCachedBlob } from './media-cache.js?v=20';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
@@ -1227,5 +1227,119 @@ export const api = {
       reporter_id: me.id, target_type: targetType, target_id: targetId,
       reason, details: details.trim() || null,
     }));
+  },
+
+  // ---------- Web Push Subscriptions & Live In-App Notifications ----------
+  async savePushSubscription(sub) {
+    requireMe();
+    const json = typeof sub.toJSON === 'function' ? sub.toJSON() : sub;
+    const endpoint = json?.endpoint;
+    const p256dh = json?.keys?.p256dh;
+    const auth = json?.keys?.auth;
+    if (!endpoint || !p256dh || !auth) throw new Error('Invalid push subscription');
+    chk(await sb.from('push_subscriptions').upsert({
+      user_id: me.id,
+      endpoint,
+      p256dh,
+      auth,
+      user_agent: (navigator.userAgent || '').slice(0, 240),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'endpoint' }));
+  },
+
+  async deletePushSubscription(endpoint) {
+    if (!me || !endpoint) return;
+    await sb.from('push_subscriptions').delete().eq('user_id', me.id).eq('endpoint', endpoint);
+  },
+
+  async sendTestPush() {
+    requireMe();
+    const { data: sess } = await sb.auth.getSession();
+    const token = sess?.session?.access_token;
+    if (!token) throw new Error('Sign in required');
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/send-push`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        apikey: SUPABASE_ANON_KEY,
+      },
+      body: JSON.stringify({ test: true }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.error || `Push failed (${res.status})`);
+    return out;
+  },
+
+  subscribeLiveNotifications(onEvent) {
+    if (!me) return () => {};
+    const myId = me.id;
+    const profileCache = new Map();
+    const getActor = async uid => {
+      if (!uid) return null;
+      if (profileCache.has(uid)) return profileCache.get(uid);
+      const { data } = await sb.from('profiles').select(USER_COLS).eq('id', uid).maybeSingle();
+      if (data) profileCache.set(uid, data);
+      return data || null;
+    };
+
+    const ch = sb.channel(`rg-notifs-${myId}-${Date.now()}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${myId}` }, async p => {
+        const row = p.new;
+        if (!row || row.sender_id === myId) return;
+        const u = await getActor(row.sender_id);
+        const body = (row.body || '').trim() || (row.image_url ? '📷 Sent a photo' : row.shared_post_id ? '📎 Shared a post' : 'Sent a message');
+        onEvent({ kind: 'dm', title: `@${u?.username || 'Someone'}`, body, avatarUrl: u?.avatar_url, url: `/direct/${row.sender_id}`, actorId: row.sender_id });
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'group_messages' }, async p => {
+        const row = p.new;
+        if (!row || row.sender_id === myId) return;
+        const [u, gRes] = await Promise.all([
+          getActor(row.sender_id),
+          sb.from('group_chats').select('id, name').eq('id', row.group_id).maybeSingle(),
+        ]);
+        if (!gRes.data) return;
+        const preview = (row.body || '').trim() || (row.image_url ? '📷 Sent a photo' : row.shared_post_id ? '📎 Shared a post' : 'Sent a message');
+        onEvent({ kind: 'group', title: gRes.data.name, body: `@${u?.username || 'Someone'}: ${preview}`, avatarUrl: u?.avatar_url, url: `/group/${row.group_id}`, groupId: row.group_id });
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'follow_requests', filter: `target_id=eq.${myId}` }, async p => {
+        const row = p.new;
+        if (!row || row.requester_id === myId) return;
+        const u = await getActor(row.requester_id);
+        onEvent({ kind: 'request', title: 'Follow Request', body: `@${u?.username || 'Someone'} requested to follow you`, avatarUrl: u?.avatar_url, url: '/requests' });
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'follows', filter: `following_id=eq.${myId}` }, async p => {
+        const row = p.new;
+        if (!row || row.follower_id === myId) return;
+        const u = await getActor(row.follower_id);
+        onEvent({ kind: 'follow', title: 'New Follower', body: `@${u?.username || 'Someone'} started following you`, avatarUrl: u?.avatar_url, url: u ? `/u/${u.username}` : '/activity' });
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'likes' }, async p => {
+        const row = p.new;
+        if (!row || row.user_id === myId) return;
+        const { data: post } = await sb.from('posts').select('id, user_id').eq('id', row.post_id).maybeSingle();
+        if (!post || post.user_id !== myId) return;
+        const u = await getActor(row.user_id);
+        onEvent({ kind: 'like', title: 'Retrogram', body: `@${u?.username || 'Someone'} liked your post`, avatarUrl: u?.avatar_url, url: `/p/${row.post_id}` });
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'comments' }, async p => {
+        const row = p.new;
+        if (!row || row.user_id === myId) return;
+        const { data: post } = await sb.from('posts').select('id, user_id').eq('id', row.post_id).maybeSingle();
+        if (!post || post.user_id !== myId) return;
+        const u = await getActor(row.user_id);
+        onEvent({ kind: 'comment', title: `@${u?.username || 'Someone'}`, body: `commented: ${(row.body || '').slice(0, 90)}`, avatarUrl: u?.avatar_url, url: `/p/${row.post_id}` });
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'post_tags', filter: `tagged_user_id=eq.${myId}` }, async p => {
+        const row = p.new;
+        if (!row) return;
+        const { data: post } = await sb.from('posts').select('id, user_id').eq('id', row.post_id).maybeSingle();
+        if (!post || post.user_id === myId) return;
+        const u = await getActor(post.user_id);
+        onEvent({ kind: 'tag', title: 'Retrogram', body: `@${u?.username || 'Someone'} tagged you in a photo`, avatarUrl: u?.avatar_url, url: `/p/${row.post_id}` });
+      })
+      .subscribe();
+
+    return () => { try { sb.removeChannel(ch); } catch {} };
   },
 };

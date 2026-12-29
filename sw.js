@@ -1,5 +1,5 @@
 // Retrogram PWA service worker: fast shell caching for iOS Home Screen launch
-const CACHE = 'retrogram-shell-v19';
+const CACHE = 'retrogram-shell-v20';
 const MEDIA_CACHE = 'retrogram-media-v1';
 const SHELL = [
   './',
@@ -63,5 +63,44 @@ self.addEventListener('fetch', e => {
       }
       return res;
     }).catch(() => caches.match(req))
+  );
+});
+
+// Web Push Notifications (free iOS 16.4+ Home Screen PWA + desktop browsers)
+self.addEventListener('push', e => {
+  let data = { title: 'Retrogram', body: 'New activity on Retrogram', url: '#/', tag: 'retrogram' };
+  try {
+    if (e.data) data = { ...data, ...e.data.json() };
+  } catch {
+    if (e.data) data.body = e.data.text() || data.body;
+  }
+  e.waitUntil(
+    self.registration.showNotification(data.title || 'Retrogram', {
+      body: data.body || '',
+      icon: data.icon || './img/icon-192.png',
+      badge: data.badge || './img/icon-192.png',
+      tag: data.tag || 'retrogram',
+      renotify: true,
+      data: { url: data.url || '#/' },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const targetHash = (e.notification.data && e.notification.data.url) || '#/';
+  const baseUrl = new URL('./', self.registration.scope).href;
+  const fullUrl = baseUrl + (targetHash.startsWith('#') ? targetHash : '#/' + targetHash.replace(/^\/+/, ''));
+
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+      for (const client of list) {
+        if (client.url.startsWith(baseUrl) && 'focus' in client) {
+          client.postMessage({ type: 'rg-open-url', url: targetHash });
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow(fullUrl);
+    })
   );
 });

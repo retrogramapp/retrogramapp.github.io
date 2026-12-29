@@ -775,4 +775,8 @@ export const api = {
   async submitReport({ targetType, targetId, reason, details = '' }) {
     requireMe(); db.reports.push({ id: uid(), reporter_id: me.id, target_type: targetType, target_id: targetId, reason, details, created_at: new Date().toISOString() }); save();
   },
+  async savePushSubscription() {},
+  async deletePushSubscription() {},
+  async sendTestPush() { return { ok: true, sent: 1, demo: true }; },
+  subscribeLiveNotifications() { return () => {}; },
 };

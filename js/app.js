@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=19';
-import { APP_NAME, APP_VERSION, TAGLINE } from './config.js?v=19';
+import { api, DEMO } from './api.js?v=20';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=20';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=19';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=19';
+} from './filters.js?v=20';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=20';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -126,6 +126,136 @@ function toast(msg) {
   t.classList.add('show');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+// ---------------------------------------------------------------
+// Free Web Push (Home Screen PWA) + Live In-App iOS Banners (IPA)
+// ---------------------------------------------------------------
+const INAPP_BANNER_KEY = 'retrogram-inapp-banners';
+const inAppBannersEnabled = () => {
+  try { return localStorage.getItem(INAPP_BANNER_KEY) !== '0'; } catch { return true; }
+};
+const setInAppBannersEnabled = on => {
+  try { localStorage.setItem(INAPP_BANNER_KEY, on ? '1' : '0'); } catch {}
+};
+
+function urlBase64ToUint8Array(base64String) {
+  const pad = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const b64 = (base64String + pad).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function getPushEnv() {
+  if (nativeBridge() || document.documentElement.classList.contains('native-ios')) return 'native-ipa';
+  const hasPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  if (hasPush) return 'supported';
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) return 'ios-browser';
+  return 'unsupported';
+}
+
+async function getSwRegistration() {
+  if (!('serviceWorker' in navigator)) return null;
+  let reg = await navigator.serviceWorker.getRegistration();
+  if (!reg && location.protocol.startsWith('http')) {
+    reg = await navigator.serviceWorker.register('./sw.js');
+  }
+  return (await navigator.serviceWorker.ready) || reg;
+}
+
+async function getCurrentPushSub() {
+  if (getPushEnv() !== 'supported') return null;
+  try {
+    const reg = await getSwRegistration();
+    return (await reg?.pushManager?.getSubscription()) || null;
+  } catch { return null; }
+}
+
+async function enableWebPush() {
+  if (getPushEnv() !== 'supported') throw new Error('Web Push requires Safari Add to Home Screen or a desktop browser.');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error(perm === 'denied' ? 'Notifications blocked in iOS/browser settings.' : 'Permission dismissed.');
+  const reg = await getSwRegistration();
+  if (!reg?.pushManager) throw new Error('Push service unavailable.');
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+    });
+  }
+  await api.savePushSubscription(sub);
+  return sub;
+}
+
+async function disableWebPush() {
+  const sub = await getCurrentPushSub();
+  if (!sub) return;
+  const ep = sub.endpoint;
+  try { await sub.unsubscribe(); } catch {}
+  await api.deletePushSubscription(ep).catch(() => {});
+}
+
+async function syncExistingPushSub() {
+  if (!api.currentUser() || getPushEnv() !== 'supported' || Notification.permission !== 'granted') return;
+  try {
+    const sub = await getCurrentPushSub();
+    if (sub) await api.savePushSubscription(sub);
+  } catch {}
+}
+
+let bannerTimer = 0;
+let bannerUrl = null;
+function hidePushBanner() {
+  clearTimeout(bannerTimer);
+  const el = $('#push-banner');
+  if (!el) return;
+  el.classList.remove('show');
+  el.style.transform = '';
+  setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 260);
+}
+
+function showPushBanner({ title = 'Retrogram', body = '', avatarUrl = null, url = '#/' }) {
+  const el = $('#push-banner');
+  if (!el) return;
+  clearTimeout(bannerTimer);
+  bannerUrl = url;
+  const media = avatarUrl
+    ? `<img class="avatar" ${csrcAttr(avatarUrl)} width="38" height="38" alt="">`
+    : `<img class="push-banner-ico" src="img/icon-192.png" width="38" height="38" alt="">`;
+  el.innerHTML = `${media}
+    <div class="push-banner-body">
+      <div class="push-banner-head"><b>${esc(title)}</b><span>now</span></div>
+      <p>${esc(body)}</p>
+    </div>`;
+  hydrateCachedImages(el);
+  el.hidden = false;
+  el.style.transform = '';
+  void el.offsetWidth;
+  el.classList.add('show');
+  haptic('medium');
+  bannerTimer = setTimeout(hidePushBanner, 4200);
+}
+
+function handleLiveNotification(ev) {
+  if (!ev) return;
+  const cur = currentPath();
+  if (ev.kind === 'dm') {
+    checkDirectBadge();
+    preloadDirectInbox();
+    if (cur === `/direct/${ev.actorId}`) return; // Already reading this chat!
+  } else if (ev.kind === 'group') {
+    preloadDirectInbox();
+    if (cur === `/group/${ev.groupId}`) return; // Already reading this group!
+  } else {
+    $('#activity-dot').hidden = false;
+    refreshTab(3);
+  }
+  if (!inAppBannersEnabled()) return;
+  showPushBanner({ title: ev.title, body: ev.body, avatarUrl: ev.avatarUrl, url: ev.url });
 }
 
 const ICON = {
@@ -5094,6 +5224,17 @@ async function viewEdit(t) {
         </div>
       </div>
     </div>
+    <div class="card form" id="notif-card">
+      <h2 class="page-title" style="margin:-16px -14px 4px">Notifications</h2>
+      <label class="toggle-row">
+        <span><b>Live In-App Banners</b><small>Drop-down alert banners & haptic ping while Retrogram is open</small></span>
+        <input type="checkbox" class="ios-switch" id="inapp-toggle" ${inAppBannersEnabled() ? 'checked' : ''}>
+      </label>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="btn sm" id="preview-banner">Preview Banner</button>
+      </div>
+      <div id="webpush-slot"></div>
+    </div>
     <div class="card form">
       <div class="label" id="appearance-label">Appearance
         <div class="segmented" role="group" aria-labelledby="appearance-label" id="appearance">
@@ -5209,6 +5350,84 @@ async function viewEdit(t) {
     setTheme(b.dataset.theme);
     markTheme();
   });
+
+  // Notifications controls (Live In-App Banners + Free iOS Home Screen Web Push!)
+  $('#inapp-toggle')?.addEventListener('change', e => {
+    setInAppBannersEnabled(e.target.checked);
+    haptic('light');
+    toast(e.target.checked ? 'Live banners enabled' : 'Live banners paused');
+  });
+  $('#preview-banner')?.addEventListener('click', () => {
+    showPushBanner({
+      title: `@${me.username}`,
+      body: 'Live notifications are working! Tap to open Direct.',
+      avatarUrl: me.avatar_url,
+      url: '/direct',
+    });
+  });
+
+  const wpSlot = $('#webpush-slot');
+  if (wpSlot) {
+    const env = getPushEnv();
+    if (env === 'native-ipa') {
+      const pwaUrl = `${location.origin}${location.pathname}`;
+      wpSlot.innerHTML = `
+        <div class="push-note-box">
+          <b>Free Lock-Screen Push Notifications:</b> Apple blocks background push on free sideloaded IPAs. For $0 lock-screen pings, open <b>retrogramapp.github.io</b> in Safari → <b>Share → Add to Home Screen</b> and turn on Push there!
+        </div>
+        <button type="button" class="btn sm" id="copy-pwa-url" style="align-self:flex-start;margin-top:4px">Copy Home Screen Link</button>`;
+      $('#copy-pwa-url', wpSlot)?.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(pwaUrl); toast('Link copied! Paste in Safari.'); }
+        catch { toast(pwaUrl); }
+      });
+    } else if (env === 'ios-browser') {
+      wpSlot.innerHTML = `
+        <div class="push-note-box">
+          <b>Enable iPhone Lock-Screen Push (Free):</b> Tap <b>Share → Add to Home Screen</b> in Safari, then open Retrogram from your Home Screen icon to turn on lock-screen push notifications.
+        </div>`;
+    } else if (env === 'supported') {
+      const drawWp = async () => {
+        const sub = await getCurrentPushSub();
+        const on = !!sub && Notification.permission === 'granted';
+        wpSlot.innerHTML = `
+          <label class="toggle-row" style="border-top:1px solid var(--line-soft);padding-top:10px">
+            <span><b>Lock-Screen Push Notifications</b><small>${on ? 'Active on this device (DMs, likes, comments & requests)' : 'Free push alerts even when Retrogram is closed'}</small></span>
+            <input type="checkbox" class="ios-switch" id="webpush-toggle" ${on ? 'checked' : ''}>
+          </label>
+          ${on ? '<button type="button" class="btn sm primary" id="test-webpush" style="align-self:flex-start">Send Test Push</button>' : ''}`;
+        $('#webpush-toggle', wpSlot)?.addEventListener('change', async ev => {
+          const cb = ev.target;
+          cb.disabled = true;
+          try {
+            if (cb.checked) {
+              await enableWebPush();
+              haptic('success');
+              toast('Lock-screen push enabled!');
+            } else {
+              await disableWebPush();
+              haptic('light');
+              toast('Push disabled on this device');
+            }
+          } catch (err) {
+            cb.checked = !cb.checked;
+            toast(err.message);
+          }
+          drawWp();
+        });
+        $('#test-webpush', wpSlot)?.addEventListener('click', async ev => {
+          const btn = ev.currentTarget;
+          btn.disabled = true; btn.textContent = 'Sending…';
+          try {
+            const res = await api.sendTestPush();
+            haptic('success');
+            toast(res.sent ? 'Test push sent!' : 'Subscribed — try again in a second');
+          } catch (err) { toast(err.message); }
+          btn.disabled = false; btn.textContent = 'Send Test Push';
+        });
+      };
+      drawWp();
+    }
+  }
 
   $('#muted-list')?.addEventListener('click', async e => {
     const b = e.target.closest('[data-unmute]');
@@ -5611,15 +5830,49 @@ async function viewSignup(t) {
     tabPaneEls[0].innerHTML = errorBox('Couldn’t connect to the server. Check your Supabase settings in js/config.js. (' + e.message + ')');
     return;
   }
-  // Keep Direct unread badge + preloaded Direct Inbox cache fresh live across the app
+  // Tap live in-app banner to jump directly to the chat/post, or swipe up to dismiss!
+  const pbEl = $('#push-banner');
+  if (pbEl) {
+    let pbY = 0, pbDy = 0;
+    pbEl.addEventListener('touchstart', e => { pbY = e.touches[0].clientY; pbDy = 0; }, { passive: true });
+    pbEl.addEventListener('touchmove', e => {
+      pbDy = Math.min(0, e.touches[0].clientY - pbY);
+      if (pbDy < -4) pbEl.style.transform = `translate3d(0, ${pbDy}px, 0)`;
+    }, { passive: true });
+    pbEl.addEventListener('touchend', () => {
+      if (pbDy < -24) hidePushBanner();
+      else pbEl.style.transform = '';
+      pbY = pbDy = 0;
+    }, { passive: true });
+    pbEl.addEventListener('click', () => {
+      const dest = bannerUrl;
+      hidePushBanner();
+      if (dest) go(dest.replace(/^#/, ''));
+    });
+  }
+
+  // Deep-link when tapping a Web Push lock-screen notification while app is open
+  navigator.serviceWorker?.addEventListener('message', e => {
+    if (e.data?.type === 'rg-open-url' && e.data.url) {
+      go(String(e.data.url).replace(/^#/, ''));
+    }
+  });
+
+  // Keep Direct unread badge, preloaded Direct Inbox, & Live In-App Banners active across the app
   let globalDmUnsub = null;
-  const bindGlobalDm = u => {
+  let globalNotifUnsub = null;
+  const bindGlobalSubs = u => {
     if (globalDmUnsub) { try { globalDmUnsub(); } catch {} globalDmUnsub = null; }
-    if (u) globalDmUnsub = api.subscribeDirect(() => { checkDirectBadge(); preloadDirectInbox(); });
+    if (globalNotifUnsub) { try { globalNotifUnsub(); } catch {} globalNotifUnsub = null; }
+    if (u) {
+      globalDmUnsub = api.subscribeDirect(() => { checkDirectBadge(); preloadDirectInbox(); });
+      globalNotifUnsub = api.subscribeLiveNotifications(handleLiveNotification);
+      syncExistingPushSub();
+    }
   };
-  bindGlobalDm(api.currentUser());
+  bindGlobalSubs(api.currentUser());
   api.onAuthChange(u => {
-    bindGlobalDm(u);
+    bindGlobalSubs(u);
     if ((u?.id || null) !== routedAs) route();
   });
   window.addEventListener('hashchange', route);
