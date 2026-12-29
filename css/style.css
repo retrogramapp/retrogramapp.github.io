@@ -102,14 +102,14 @@
   --dm-me-text: #fffaf3;
 
   --max: 612px;
-  --bar-h: 48px;
+  --bar-h: clamp(44px, 5.2vh, 50px);
   --wm-tilt: 0.75deg;
   --safe-top: env(safe-area-inset-top, 0px);
   --ios-pad: 0px;
   --top-offset: calc(var(--safe-top) + var(--ios-pad));
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --tab-safe: var(--safe-bottom);
-  --tab: 56px;
+  --tab: clamp(50px, 6.2vh, 56px);
   --noise: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .07 0'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
   color-scheme: light;
   --accent-2: #a07155;
@@ -239,13 +239,15 @@ body {
   height: 100%;
   overflow: hidden;
 }
-/* iPhone Home Screen PWA (standalone) layout fix:
-   1. Keep --ios-pad compact (2px, not 16px) so the top leather bar hugs the Dynamic Island cleanly.
-   2. Force height: 100vh on html/body + absolute bars so WebKit never leaves a bottom black gap
-      equal to the status bar height (black-translucent + viewport-fit=cover PWA bug).
-   3. Trim excessive bottom padding below the tab icons so the bar sits tight and native. */
+/* Universal iPhone Home Screen PWA (standalone) responsive layout:
+   1. --ios-pad defaults to clamp(14px, 2.2vh, 21px) before JS probes the exact hardware safe-area
+      (SE/Home-button gets 0px, Notch gets ~16px, Pro gets ~20px, Pro Max gets ~21px), clearing
+      Safari / iOS Liquid Glass progressive status-bar blur on EVERY iPhone size dynamically!
+   2. Keep .topbar position:fixed with a solid opaque background-color so Safari's status-bar
+      sampler sees our caramel/espresso bar cleanly; anchor .tabbar to bottom of height:100vh
+      so WebKit's black-translucent bottom chin gap is completely eliminated on all models. */
 html.ios-standalone {
-  --ios-pad: 2px;
+  --ios-pad: clamp(14px, 2.2vh, 21px);
   --tab-safe: calc(var(--safe-bottom) * 0.62);
   height: 100vh !important;
   overflow: hidden;
@@ -256,7 +258,6 @@ html.ios-standalone body {
   min-height: 100vh !important;
   overflow: hidden;
 }
-html.ios-standalone .topbar,
 html.ios-standalone .tabbar {
   position: absolute;
 }
@@ -275,7 +276,6 @@ html.ios-standalone body.dm-screen {
 html.ios-standalone body.dm-screen main#view {
   height: calc(var(--vvh, 100vh) - var(--bar-h) - var(--top-offset));
 }
-@media (display-mode: standalone) { :root { --ios-pad: 2px; } }
 /* Native Swift WKWebView IPA has zero Safari status-bar blur and native full-screen WKWebView bounds! */
 html.native-ios { --ios-pad: 0px !important; --tab-safe: var(--safe-bottom) !important; }
 a { color: var(--link); text-decoration: none; }
@@ -284,11 +284,13 @@ img, video { display: block; }
 [hidden] { display: none !important; }
 .muted { color: var(--muted); }
 
-/* ---------- Top bar (crisp 3x Retina, clears iOS status-bar blur) ---------- */
+/* ---------- Top bar (crisp 3x Retina, dynamically clears iOS status-bar blur on all sizes) ---------- */
 .topbar {
-  position: fixed; inset: 0 0 auto 0; height: calc(var(--bar-h) + var(--top-offset)); padding-top: var(--top-offset); z-index: 40;
+  position: fixed; inset: 0 0 auto 0; width: 100%;
+  height: calc(var(--bar-h) + var(--top-offset)); padding-top: var(--top-offset); z-index: 40;
   display: flex; align-items: center; justify-content: center;
-  background: linear-gradient(180deg, var(--top-hi) 0%, var(--top) 62%, var(--top-lo) 100%);
+  background-color: var(--top);
+  background-image: linear-gradient(180deg, var(--top) 0%, var(--top-hi) var(--top-offset), var(--top) calc(var(--top-offset) + 26px), var(--top-lo) 100%);
   border-bottom: 1px solid var(--top-edge);
   box-shadow: var(--bar-drop), var(--top-sheen);
   transform: translateZ(0);
@@ -296,7 +298,7 @@ img, video { display: block; }
 .logo { display: flex; align-items: center; position: relative; z-index: 1; }
 /* Direct high-res PNG in topbar avoids WebKit's 1x mask+filter blur on Retina OLED */
 .wordmark-img {
-  display: block; height: 30px; width: auto; margin-top: -1px;
+  display: block; height: clamp(25px, 6.8vw, 31px); width: auto; margin-top: -1px;
   transform: rotate(var(--wm-tilt));
   opacity: .96;
   image-rendering: -webkit-optimize-contrast;
@@ -324,7 +326,7 @@ img, video { display: block; }
   max-width: 56%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .top-btn {
-  position: absolute; top: calc(var(--top-offset) + 8px); height: 31px; padding: 0 11px;
+  position: absolute; top: calc(var(--top-offset) + (var(--bar-h) - 31px) / 2); height: 31px; padding: 0 11px;
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   color: var(--top-text); font-size: 12px; font-weight: bold; text-shadow: var(--top-text-shadow);
   background: linear-gradient(rgba(255,255,255,.2), rgba(0,0,0,.14));
@@ -456,7 +458,7 @@ body.dm-screen main#view {
   flex: 1; max-width: 124px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   color: var(--tab-label); font-size: 10px; text-shadow: var(--bar-text-shadow);
 }
-.tabbar a svg { width: 26px; height: 26px; filter: var(--ic-press); }
+.tabbar a svg { width: clamp(23px, 6.2vw, 27px); height: clamp(23px, 6.2vw, 27px); filter: var(--ic-press); }
 .tabbar a.active { color: var(--tab-label-on); }
 .tabbar a.active svg { filter: var(--ic-glow); }
 .tabbar a.active::after {
@@ -464,7 +466,7 @@ body.dm-screen main#view {
   background: var(--tab-well); box-shadow: var(--tab-well-shadow);
 }
 .tabbar a.cam svg {
-  width: 58px; height: 40px; padding: 6px 15px; border-radius: 9px;
+  width: clamp(50px, 13.8vw, 60px); height: clamp(36px, 9.2vw, 41px); padding: 6px 14px; border-radius: 9px;
   background: linear-gradient(var(--cam-hi), var(--cam) 50%, var(--cam-lo));
   border: 1px solid var(--cam-border);
   box-shadow: var(--cam-inner), 0 1px 3px rgba(0,0,0,.5);
@@ -1581,14 +1583,14 @@ img.img-ready { opacity: 1; }
 }
 .stories-tray::-webkit-scrollbar, .highlights-tray::-webkit-scrollbar, .notes-tray::-webkit-scrollbar, .col-bar::-webkit-scrollbar { display: none; }
 .story-item {
-  flex: none; width: 70px; display: flex; flex-direction: column; align-items: center; gap: 5px;
+  flex: none; width: clamp(64px, 16.8vw, 74px); display: flex; flex-direction: column; align-items: center; gap: 5px;
   background: none; border: 0; padding: 0; color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   font-size: 11.5px; font-weight: 500; letter-spacing: -0.01em; text-align: center;
   -webkit-tap-highlight-color: transparent;
 }
 .story-ring {
-  position: relative; width: 64px; height: 64px; border-radius: 50%; padding: 2.5px;
+  position: relative; width: clamp(58px, 15.4vw, 68px); height: clamp(58px, 15.4vw, 68px); border-radius: 50%; padding: 2.5px;
   background: var(--line); display: flex; align-items: center; justify-content: center;
   transition: transform .16s cubic-bezier(.22, 1, .36, 1);
 }
@@ -1624,7 +1626,7 @@ img.img-ready { opacity: 1; }
 .sv-card {
   position: relative; flex: 1; display: flex; flex-direction: column;
   background: #0d0c0b; overflow: hidden;
-  padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
+  padding-top: var(--top-offset); padding-bottom: var(--safe-bottom);
   transition: transform .24s cubic-bezier(.22, 1, .36, 1), border-radius .24s cubic-bezier(.22, 1, .36, 1), opacity .22s ease;
   will-change: transform, border-radius, opacity;
   box-shadow: 0 20px 50px rgba(0, 0, 0, .6);

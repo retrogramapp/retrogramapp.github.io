@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=23';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=23';
+import { api, DEMO } from './api.js?v=24';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=24';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=23';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=23';
+} from './filters.js?v=24';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=24';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
