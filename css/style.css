@@ -226,7 +226,7 @@ html[data-theme="dark"] {
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html { -webkit-text-size-adjust: 100%; overscroll-behavior-y: contain; }
+html { -webkit-text-size-adjust: 100%; overscroll-behavior-y: contain; overflow-x: clip; }
 body {
   margin: 0;
   color: var(--text);
@@ -238,6 +238,7 @@ body {
     repeating-linear-gradient(90deg, var(--linen) 0 1px, transparent 1px 3px),
     var(--bg);
   min-height: 100vh;
+  overflow-x: clip;
 }
 html.ios-standalone { --ios-pad: 16px; }
 @media (display-mode: standalone) { :root { --ios-pad: 16px; } }
@@ -394,6 +395,7 @@ main { max-width: var(--max); margin: 0 auto; }
 .auth-page .tabbar, .auth-page .topbar, .auth-page .demo-banner { display: none; }
 .auth-page { padding-top: 0; padding-bottom: 0; }
 body.dm-screen { padding-bottom: 0; overflow: hidden; height: var(--vvh, 100dvh); }
+body.dm-screen #view { overflow: hidden; }
 body.dm-screen .tabbar { display: none; }
 /* Hide bottom tab bar cleanly whenever iPhone keyboard is open while commenting/typing! */
 body.kb-open .tabbar { display: none !important; }
@@ -1185,7 +1187,7 @@ body.kb-open .comment-dock { bottom: 0; }
 
 /* ---------- Modal / iOS Action Sheet ---------- */
 .modal-root {
-  position: fixed; inset: 0; z-index: 60; background: rgba(12, 10, 8, .58);
+  position: fixed; inset: 0; z-index: 120; background: rgba(12, 10, 8, .58);
   display: flex; align-items: flex-end; justify-content: center; padding: 12px 12px calc(12px + var(--safe-bottom));
   backdrop-filter: blur(3px); animation: fadeIn .16s ease-out;
 }
@@ -1241,7 +1243,7 @@ body.kb-open .comment-dock { bottom: 0; }
   position: fixed; left: 50%; bottom: calc(var(--tab) + 18px + var(--safe-bottom)); transform: translate(-50%, 20px);
   background: rgba(30,30,32,.95); color: #f4f4f5; padding: 9px 16px; border-radius: 18px;
   border: 1px solid rgba(255,255,255,.08);
-  opacity: 0; pointer-events: none; transition: .25s; z-index: 80; font-size: 13px; white-space: nowrap;
+  opacity: 0; pointer-events: none; transition: .25s; z-index: 140; font-size: 13px; white-space: nowrap;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
@@ -1272,12 +1274,18 @@ body.kb-open .comment-dock { bottom: 0; }
 .tag-editor-wrap .tag-layer { display: block !important; }
 
 .lightbox {
-  position: fixed; inset: 0; z-index: 90; background: rgba(10, 8, 7, .94);
+  position: fixed; inset: 0; z-index: 95; background: rgba(10, 8, 7, .94);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   padding: calc(16px + var(--safe-top)) 14px calc(16px + var(--safe-bottom));
   animation: fadeIn .16s ease-out;
+  transition: background .22s ease;
+  touch-action: none; overscroll-behavior: none;
 }
-.lightbox img { max-width: 100%; max-height: 82vh; border-radius: 6px; box-shadow: 0 12px 40px rgba(0,0,0,.6); object-fit: contain; }
+.lightbox img {
+  max-width: 100%; max-height: 82vh; border-radius: 6px; box-shadow: 0 12px 40px rgba(0,0,0,.6); object-fit: contain;
+  transition: transform .22s cubic-bezier(.22,1,.36,1), border-radius .22s ease, opacity .2s ease;
+  will-change: transform;
+}
 .lightbox-close {
   position: absolute; top: calc(12px + var(--safe-top)); right: 14px;
   width: 36px; height: 36px; border-radius: 50%; border: 1px solid rgba(255,255,255,.28);
@@ -1443,13 +1451,25 @@ img.img-ready { opacity: 1; }
 .story-item > span { max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .story-item.mine > span { color: var(--muted); font-weight: 500; }
 
-/* Full-screen Story Viewer (with hold-to-pause fade & swipe-down dismiss) */
+/* Full-screen Story Viewer (Instagram-style rounded shrink-down dismiss + hold-to-pause) */
 .story-viewer {
-  position: fixed; inset: 0; z-index: 95; background: #0d0c0b; color: #fffaf3;
-  display: flex; flex-direction: column; padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
-  animation: fadeIn .16s ease-out;
-  transition: transform .22s cubic-bezier(.22, 1, .36, 1), opacity .22s ease;
-  will-change: transform, opacity;
+  position: fixed; inset: 0; z-index: 90; background: rgba(10, 9, 8, 1); color: #fffaf3;
+  display: flex; flex-direction: column;
+  animation: svOpen .22s cubic-bezier(.22, 1, .36, 1);
+  transition: background .22s ease;
+  overscroll-behavior: none;
+}
+@keyframes svOpen {
+  from { opacity: 0; transform: scale(.92); }
+  to { opacity: 1; transform: none; }
+}
+.sv-card {
+  position: relative; flex: 1; display: flex; flex-direction: column;
+  background: #0d0c0b; overflow: hidden;
+  padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
+  transition: transform .24s cubic-bezier(.22, 1, .36, 1), border-radius .24s cubic-bezier(.22, 1, .36, 1), opacity .22s ease;
+  will-change: transform, border-radius, opacity;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, .6);
 }
 .sv-bars, .sv-head, .sv-foot { transition: opacity .18s ease; }
 .story-viewer.holding .sv-bars,
@@ -1476,7 +1496,12 @@ img.img-ready { opacity: 1; }
 }
 .sv-stage {
   position: relative; flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden;
-  user-select: none; touch-action: manipulation;
+  user-select: none; -webkit-user-select: none; touch-action: none;
+}
+/* Interactive iOS swipe-back / iMessage background swipe-to-exit transition */
+#view.swiping-back, .dm-thread.swiping-exit {
+  will-change: transform;
+  box-shadow: -12px 0 32px rgba(0, 0, 0, .28);
 }
 .sv-stage img { width: 100%; height: 100%; object-fit: contain; }
 .sv-tap-l, .sv-tap-r { position: absolute; top: 0; bottom: 0; width: 34%; z-index: 3; }
@@ -1561,7 +1586,7 @@ img.img-ready { opacity: 1; }
 @keyframes eqPulse { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
 
 .edge-back-pill {
-  position: fixed; left: 0; top: 50%; transform: translate(-100%, -50%); z-index: 85;
+  position: fixed; left: 0; top: 50%; transform: translate(-100%, -50%); z-index: 35;
   width: 34px; height: 52px; border-radius: 0 26px 26px 0;
   background: linear-gradient(var(--cam-hi), var(--cam)); color: #fffaf3;
   display: flex; align-items: center; justify-content: center;

@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=16';
-import { APP_NAME, TAGLINE } from './config.js?v=16';
+import { api, DEMO } from './api.js?v=17';
+import { APP_NAME, TAGLINE } from './config.js?v=17';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=16';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=16';
+} from './filters.js?v=17';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=17';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -180,10 +180,14 @@ darkQuery.addEventListener('change', () => { if (themePref() === 'auto') applyTh
 // ---------------------------------------------------------------
 // Modals & iOS-style Action Sheets
 // ---------------------------------------------------------------
+let modalOnClose = null;
 function closeModal() {
+  const cb = modalOnClose;
+  modalOnClose = null;
   $modal.hidden = true;
   $modal.className = 'modal-root';
   $modal.innerHTML = '';
+  if (cb) { try { cb(); } catch {} }
 }
 $modal.addEventListener('click', e => { if (e.target === $modal) closeModal(); });
 
@@ -214,6 +218,7 @@ function bindSheetDrag(sheetEl, onDismiss) {
 }
 
 function openSheet(title, items, { reactions = null } = {}) {
+  modalOnClose = null;
   $modal.className = 'modal-root';
   const rxHtml = reactions ? `
     <div class="react-row">
@@ -249,7 +254,8 @@ function openSheet(title, items, { reactions = null } = {}) {
   });
 }
 
-function openModalCard(html) {
+function openModalCard(html, { onClose = null } = {}) {
+  modalOnClose = onClose;
   $modal.className = 'modal-root centered';
   $modal.innerHTML = `<div class="modal-card">${html}</div>`;
   $modal.hidden = false;
@@ -259,6 +265,7 @@ function openModalCard(html) {
 // Styled Retrogram confirmation sheet (replaces ugly Safari confirm() dialogs)
 function openConfirm({ title, confirmLabel = 'Confirm', danger = true }) {
   return new Promise(resolve => {
+    modalOnClose = null;
     $modal.className = 'modal-root';
     $modal.innerHTML = `
       <div class="sheet">
@@ -284,26 +291,58 @@ function openLightbox(src) {
   el.innerHTML = `<button class="lightbox-close" aria-label="Close">×</button><img ${csrcAttr(src)} alt="">`;
   hydrateCachedImages(el);
   const img = $('img', el);
-  const rm = () => el.remove();
+  let closing = false;
+  const rm = (tx = 0) => {
+    if (closing) return;
+    closing = true;
+    img.style.transition = 'transform .2s cubic-bezier(.32,.72,0,1), border-radius .2s ease, opacity .18s ease';
+    el.style.transition = 'background .2s ease';
+    img.style.transform = `translate3d(${tx}px, 55%, 0) scale(0.55)`;
+    img.style.borderRadius = '24px';
+    img.style.opacity = '0';
+    el.style.background = 'rgba(10, 8, 7, 0)';
+    setTimeout(() => el.remove(), 190);
+  };
   el.addEventListener('click', e => { if (e.target === el || e.target.closest('.lightbox-close')) rm(); });
-  // Swipe down to dismiss Lightbox smoothly!
-  let sy = 0, dy = 0;
-  el.addEventListener('touchstart', e => { sy = e.touches[0].clientY; dy = 0; img.style.transition = 'none'; }, { passive: true });
-  el.addEventListener('touchmove', e => {
-    dy = Math.max(0, e.touches[0].clientY - sy);
-    if (dy > 6) {
-      img.style.transform = `translateY(${dy}px) scale(${Math.max(0.84, 1 - dy / 800)})`;
-      el.style.background = `rgba(10, 8, 7, ${Math.max(0.15, 0.94 - dy / 340)})`;
-    }
+  // Smooth swipe-down shrink dismiss (non-passive so iOS never rubber-bands)
+  let sx = 0, sy = 0, dx = 0, dy = 0, t0 = 0, dragging = false;
+  el.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1 || closing) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; dx = 0; dy = 0; t0 = Date.now(); dragging = false;
+    img.style.transition = 'none';
+    el.style.transition = 'none';
   }, { passive: true });
-  el.addEventListener('touchend', () => {
-    if (dy > 90) { rm(); }
-    else {
-      img.style.transition = 'transform .2s cubic-bezier(.22,1,.36,1)';
+  el.addEventListener('touchmove', e => {
+    if (closing || (!sx && !sy)) return;
+    dx = e.touches[0].clientX - sx;
+    dy = Math.max(0, e.touches[0].clientY - sy);
+    if (dy > 8 && dy > Math.abs(dx) * 0.6) dragging = true;
+    if (dragging) {
+      e.preventDefault();
+      const pct = Math.min(1, dy / 340);
+      img.style.transform = `translate3d(${dx * 0.35}px, ${dy}px, 0) scale(${Math.max(0.72, 1 - pct * 0.28)})`;
+      img.style.borderRadius = `${Math.min(26, Math.round(6 + dy * 0.12))}px`;
+      el.style.background = `rgba(10, 8, 7, ${Math.max(0.08, 0.94 - pct * 0.86).toFixed(3)})`;
+    }
+  }, { passive: false });
+  const endLb = () => {
+    if (!dragging) { sx = sy = 0; return; }
+    dragging = false;
+    const vy = dy / Math.max(16, Date.now() - t0);
+    if (dy > 90 || (vy > 0.5 && dy > 38)) {
+      haptic('light');
+      rm(dx * 0.25);
+    } else {
+      img.style.transition = 'transform .24s cubic-bezier(.22,1,.36,1), border-radius .24s ease';
+      el.style.transition = 'background .22s ease';
       img.style.transform = '';
+      img.style.borderRadius = '';
       el.style.background = '';
     }
-  }, { passive: true });
+    sx = sy = 0;
+  };
+  el.addEventListener('touchend', endLb, { passive: true });
+  el.addEventListener('touchcancel', endLb, { passive: true });
   document.body.appendChild(el);
 }
 
@@ -1118,7 +1157,7 @@ function openCreateStoryModal(onCreated) {
     // Save current card values then re-attach music picker inline inside a temporary overlay
     const overlay = document.createElement('div');
     overlay.className = 'modal-root centered';
-    overlay.style.zIndex = '70';
+    overlay.style.zIndex = '130';
     overlay.innerHTML = `<div class="modal-card">
       <h3>Add Story Music ♪</h3>
       <div class="search" style="margin:0 -16px"><input id="sm-q" type="search" placeholder="Search song or artist…" autocomplete="off"></div>
@@ -1226,11 +1265,29 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
   root.className = 'story-viewer';
   document.body.appendChild(root);
 
-  let timer = 0, paused = false, remainingMs = 5500, startedAt = 0;
+  let timer = 0, paused = false, remainingMs = 5500, startedAt = 0, closing = false;
   const close = () => {
+    if (closing) return;
+    closing = true;
     clearTimeout(timer);
     stopAllMusic();
     root.remove();
+  };
+  const dismissAnimated = (tx = 0) => {
+    if (closing) return;
+    closing = true;
+    clearTimeout(timer);
+    stopAllMusic();
+    const card = $('#sv-card', root);
+    root.style.transition = 'background .22s ease';
+    root.style.background = 'rgba(10, 9, 8, 0)';
+    if (card) {
+      card.style.transition = 'transform .22s cubic-bezier(.32, .72, 0, 1), border-radius .22s ease, opacity .2s ease';
+      card.style.transform = `translate3d(${Math.round(tx)}px, 52%, 0) scale(0.44)`;
+      card.style.borderRadius = '36px';
+      card.style.opacity = '0';
+    }
+    setTimeout(() => root.remove(), 210);
   };
 
   const pauseStory = (hideChrome = false) => {
@@ -1288,7 +1345,7 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     const musHtml = s.music ? `
       <button type="button" class="music-btn" id="sv-mus" style="position:static;margin-left:auto;margin-right:4px">♪ ${esc(s.music.track)}</button>` : '';
 
-    root.innerHTML = `
+    root.innerHTML = `<div class="sv-card" id="sv-card">
       <div class="sv-bars">
         ${g.stories.map((_, i) => `<div class="sv-bar ${i < sIdx ? 'done' : i === sIdx ? 'active' : ''}"><i></i></div>`).join('')}
       </div>
@@ -1321,7 +1378,8 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
             ${['❤️', '🔥', '😂'].map(em => `<button type="button" data-srx="${em}">${em}</button>`).join('')}
           </div>
         `}
-      </div>`;
+      </div>
+    </div>`;
 
     // Hydrate cached story image & prefetch the next story so tapping forward is 0ms instant!
     hydrateCachedImages(root);
@@ -1336,61 +1394,154 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
       activeBar.classList.add('active');
     }
 
-    $('#sv-close', root).addEventListener('click', close);
+    const openSeenByModal = async () => {
+      pauseStory(false);
+      const views = await api.getStoryViews(s.id).catch(() => []);
+      if (closing) return;
+      const mcard = openModalCard(`
+        <h3>Seen by (${views.length})</h3>
+        <div class="modal-list">${views.length
+          ? views.map(v => `<a class="user-row" href="#/u/${esc(v.user.username)}" data-sv-go="1">${avatar(v.user, 34)}<span><b class="uname-wrap">${esc(v.user.username)}${vbadge(v.user)}</b><small>${timeAgo(v.viewed_at)}</small></span></a>`).join('')
+          : '<div class="empty small"><p>No viewers yet.</p></div>'}</div>
+        <div style="margin-top:10px"><button class="btn wide" id="svv-ok">Close</button></div>`, { onClose: resumeStory });
+      hydrateCachedImages(mcard);
+      mcard.querySelectorAll('[data-sv-go]').forEach(a => a.addEventListener('click', () => { closeModal(); close(); }));
+      $('#svv-ok', mcard).addEventListener('click', closeModal);
+    };
+
+    $('#sv-close', root).addEventListener('click', () => dismissAnimated(0));
     $('#sv-prof', root).addEventListener('click', close);
 
-    // Gestures on stage: press-and-hold to pause, swipe left/right between friends, swipe down to dismiss, tap edges!
+    // Instagram-style Story gestures:
+    // - Swipe DOWN anywhere on card/stage to shrink with rounded corners over Home feed and dismiss
+    // - Swipe UP on your own story to open "Seen by"
+    // - Swipe LEFT/RIGHT to jump between friends' stories
+    // - Press & hold to pause & hide chrome; tap left/right edges to step stories
+    const svCard = $('#sv-card', root);
     const stage = $('.sv-stage', root);
-    let sx = 0, sy = 0, dx = 0, dy = 0, holdT = 0, didHold = false, didDrag = false;
-    stage.addEventListener('pointerdown', e => {
-      sx = e.clientX; sy = e.clientY; dx = 0; dy = 0; didHold = false; didDrag = false;
+    let sx = 0, sy = 0, dx = 0, dy = 0, t0 = 0, holdT = 0;
+    let axis = null, didHold = false, lastTouchEnd = 0, touchActive = false;
+
+    const springBack = () => {
+      svCard.style.transition = 'transform .26s cubic-bezier(.22, 1, .36, 1), border-radius .24s ease, opacity .2s ease';
+      root.style.transition = 'background .24s ease';
+      svCard.style.transform = '';
+      svCard.style.borderRadius = '';
+      svCard.style.opacity = '';
+      root.style.background = '';
+    };
+
+    svCard.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1 || closing || !$modal.hidden) return;
+      if (e.target.closest('.sv-foot, button, a, input, form')) return;
+      touchActive = true;
+      sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+      dx = 0; dy = 0; t0 = Date.now(); axis = null; didHold = false;
+      svCard.style.transition = 'none';
       root.style.transition = 'none';
       holdT = setTimeout(() => { didHold = true; pauseStory(true); }, 200);
-    });
-    stage.addEventListener('pointermove', e => {
-      if (!sx && !sy) return;
-      dx = e.clientX - sx; dy = e.clientY - sy;
-      if (Math.hypot(dx, dy) > 10) {
+    }, { passive: true });
+
+    svCard.addEventListener('touchmove', e => {
+      if (!touchActive || closing) return;
+      dx = e.touches[0].clientX - sx;
+      dy = e.touches[0].clientY - sy;
+      if (!axis && Math.hypot(dx, dy) > 10) {
         clearTimeout(holdT);
-        didDrag = true;
-      }
-      if (dy > 14 && Math.abs(dy) > Math.abs(dx)) {
-        root.style.transform = `translateY(${dy}px) scale(${Math.max(0.88, 1 - dy / 1100)})`;
-        root.style.opacity = String(Math.max(0.25, 1 - dy / 360));
-      }
-    });
-    const endStage = e => {
-      clearTimeout(holdT);
-      root.style.transition = 'transform .22s cubic-bezier(.22,1,.36,1), opacity .22s ease';
-      if (didHold) {
-        resumeStory();
-        sx = sy = 0;
-        return;
-      }
-      if (dy > 95 && Math.abs(dy) > Math.abs(dx)) {
-        root.style.transform = 'translateY(100%)';
-        root.style.opacity = '0';
-        setTimeout(close, 180);
-        sx = sy = 0;
-        return;
-      }
-      root.style.transform = '';
-      root.style.opacity = '';
-      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy)) {
-        if (dx < 0) {
-          if (gIdx + 1 < groups.length) { gIdx++; sIdx = 0; render(); } else close();
+        if (Math.abs(dy) >= Math.abs(dx)) {
+          axis = dy >= 0 ? 'down' : 'up';
         } else {
-          if (gIdx > 0) { gIdx--; sIdx = 0; render(); } else render();
+          axis = 'x';
         }
-      } else if (!didDrag && e.type === 'pointerup') {
+        pauseStory(false);
+      }
+      if (axis === 'down') {
+        e.preventDefault();
+        const pullY = Math.max(0, dy);
+        const pct = Math.min(1, pullY / 340);
+        const scale = Math.max(0.72, 1 - pct * 0.28);
+        const radius = Math.min(34, Math.round(pullY * 0.18));
+        svCard.style.transform = `translate3d(${Math.round(dx * 0.32)}px, ${Math.round(pullY)}px, 0) scale(${scale.toFixed(3)})`;
+        svCard.style.borderRadius = `${radius}px`;
+        root.style.background = `rgba(10, 9, 8, ${Math.max(0.08, 1 - pct * 0.92).toFixed(3)})`;
+      } else if (axis === 'up' && isMine && !isHighlight) {
+        e.preventDefault();
+        const lift = Math.max(-34, Math.min(0, dy * 0.28));
+        svCard.style.transform = `translate3d(0, ${Math.round(lift)}px, 0)`;
+      } else if (axis === 'x') {
+        e.preventDefault();
+        const scale = Math.max(0.94, 1 - Math.abs(dx) / 2400);
+        const radius = Math.min(20, Math.round(Math.abs(dx) * 0.1));
+        svCard.style.transform = `translate3d(${Math.round(dx * 0.44)}px, 0, 0) scale(${scale.toFixed(3)})`;
+        svCard.style.borderRadius = `${radius}px`;
+      }
+    }, { passive: false });
+
+    const endTouch = e => {
+      if (!touchActive) return;
+      touchActive = false;
+      clearTimeout(holdT);
+      lastTouchEnd = Date.now();
+      const dt = Math.max(16, Date.now() - t0);
+      if (didHold) {
+        springBack();
+        resumeStory();
+        return;
+      }
+      if (axis === 'down') {
+        const vy = dy / dt;
+        if (dy > 95 || (vy > 0.52 && dy > 40)) {
+          haptic('light');
+          dismissAnimated(dx * 0.25);
+        } else {
+          springBack();
+          resumeStory();
+        }
+        return;
+      }
+      if (axis === 'up') {
+        springBack();
+        if (isMine && !isHighlight && dy < -55) {
+          haptic('light');
+          openSeenByModal();
+        } else {
+          resumeStory();
+        }
+        return;
+      }
+      if (axis === 'x') {
+        const vx = Math.abs(dx) / dt;
+        if (Math.abs(dx) > 56 || (vx > 0.5 && Math.abs(dx) > 28)) {
+          if (dx < 0) {
+            if (gIdx + 1 < groups.length) { gIdx++; sIdx = 0; render(); }
+            else dismissAnimated(-40);
+          } else {
+            if (gIdx > 0) { gIdx--; sIdx = 0; render(); }
+            else { springBack(); resumeStory(); }
+          }
+        } else {
+          springBack();
+          resumeStory();
+        }
+        return;
+      }
+      // Clean single tap on stage: left 34% = previous, right 66% = next
+      if (e.type === 'touchend' && e.target.closest('.sv-stage')) {
         const rect = stage.getBoundingClientRect();
-        if (e.clientX - rect.left < rect.width * 0.34) advance(-1);
+        if (sx - rect.left < rect.width * 0.34) advance(-1);
         else advance(1);
       }
-      sx = sy = 0;
     };
-    stage.addEventListener('pointerup', endStage);
-    stage.addEventListener('pointercancel', endStage);
+    svCard.addEventListener('touchend', endTouch, { passive: true });
+    svCard.addEventListener('touchcancel', endTouch, { passive: true });
+
+    // Desktop mouse tap fallback (ignored right after touch)
+    stage.addEventListener('click', e => {
+      if (Date.now() - lastTouchEnd < 500 || closing) return;
+      const rect = stage.getBoundingClientRect();
+      if (e.clientX - rect.left < rect.width * 0.34) advance(-1);
+      else advance(1);
+    });
 
     const musBtn = $('#sv-mus', root);
     if (musBtn && s.music?.previewUrl) {
@@ -1398,26 +1549,17 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     }
 
     if (isMine) {
-      $('#sv-views', root)?.addEventListener('click', async () => {
-        pauseStory(false);
-        const views = await api.getStoryViews(s.id).catch(() => []);
-        const card = openModalCard(`
-          <h3>Seen by (${views.length})</h3>
-          <div class="modal-list">${views.length
-            ? views.map(v => `<div class="user-row">${avatar(v.user, 34)}<span><b>${esc(v.user.username)}</b><small>${timeAgo(v.viewed_at)}</small></span></div>`).join('')
-            : '<div class="empty small"><p>No viewers yet.</p></div>'}</div>
-          <div style="margin-top:10px"><button class="btn wide" id="svv-ok">Close</button></div>`);
-        $('#svv-ok', card).addEventListener('click', () => { closeModal(); resumeStory(); });
-      });
+      $('#sv-views', root)?.addEventListener('click', openSeenByModal);
 
       $('#sv-add-hl', root)?.addEventListener('click', async () => {
         pauseStory(false);
         const hls = await api.getHighlights(me.id).catch(() => []);
-        const card = openModalCard(`
+        if (closing) return;
+        const mcard = openModalCard(`
           <h3>Add to Highlight</h3>
           ${hls.length ? `<div class="modal-list">${hls.map(h => `
             <button type="button" class="user-row" style="width:100%;background:none;border:0;text-align:left" data-hlid="${esc(h.id)}">
-              <img class="avatar" width="36" height="36" src="${esc(h.cover_url || s.image_url)}" alt="">
+              <img class="avatar" width="36" height="36" ${csrcAttr(h.cover_url || s.image_url)} alt="">
               <span><b>${esc(h.title)}</b><small>${plural(h.stories.length, 'story')}</small></span>
             </button>`).join('')}</div>` : ''}
           <form class="form" id="svhl-new" style="padding:10px 0 0">
@@ -1426,23 +1568,24 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
               <button type="button" class="btn" id="svhl-cancel">Cancel</button>
               <button type="submit" class="btn primary">Create</button>
             </div>
-          </form>`);
-        card.addEventListener('click', async ev => {
+          </form>`, { onClose: resumeStory });
+        hydrateCachedImages(mcard);
+        mcard.addEventListener('click', async ev => {
           const b = ev.target.closest('[data-hlid]');
           if (!b) return;
           try {
             await api.addStoryToHighlight(b.dataset.hlid, s.id);
-            closeModal(); toast('Added to highlight!'); resumeStory();
+            closeModal(); toast('Added to highlight!');
           } catch (err) { toast(err.message); }
         });
-        $('#svhl-cancel', card).addEventListener('click', () => { closeModal(); resumeStory(); });
-        $('#svhl-new', card).addEventListener('submit', async ev => {
+        $('#svhl-cancel', mcard).addEventListener('click', closeModal);
+        $('#svhl-new', mcard).addEventListener('submit', async ev => {
           ev.preventDefault();
-          const title = $('#svhl-title', card).value.trim();
+          const title = $('#svhl-title', mcard).value.trim();
           if (!title) return;
           try {
             await api.createHighlight({ title, storyIds: [s.id], coverUrl: s.image_url });
-            closeModal(); toast(`Highlight "${title}" created!`); resumeStory();
+            closeModal(); toast(`Highlight "${title}" created!`);
           } catch (err) { toast(err.message); }
         });
       });
@@ -1701,6 +1844,11 @@ async function route() {
   document.body.classList.remove('dm-screen', 'kb-open');
   document.documentElement.style.removeProperty('--vvh');
   document.documentElement.style.removeProperty('--kb-safe-bottom');
+  $view.classList.remove('swiping-back');
+  $view.style.transition = '';
+  $view.style.transform = '';
+  document.querySelectorAll('.story-viewer, .lightbox').forEach(el => el.remove());
+  modalOnClose = null;
   closeModal();
   setTopAction(null);
   let path = location.hash.slice(1) || '/';
@@ -3067,16 +3215,30 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, isMut
   return parts.join('');
 }
 
-// Swipe left anywhere in chat to reveal timestamps; swipe right on a bubble to quick-reply!
-function bindChatGestures(msgsEl, { getMessage, onQuickReply }) {
-  let sx = 0, sy = 0, mode = null, activeRow = null, lastDx = 0, ticked = false;
+// iMessage-style chat gestures:
+// - Swipe RIGHT on chat background (or from left edge) to smoothly slide & exit back to Direct!
+// - Swipe RIGHT directly on a message bubble to quick-reply!
+// - Swipe LEFT anywhere in chat to reveal exact timestamps!
+function bindChatGestures(msgsEl, { threadEl = null, getMessage, onQuickReply, onExit = null }) {
+  let sx = 0, sy = 0, t0 = 0, mode = null, activeRow = null, touchedBubble = null, lastDx = 0, ticked = false;
+  const pill = () => $('.edge-back-pill');
+  const setPill = (pct, animate = false) => {
+    const p = pill();
+    if (!p) return;
+    p.style.transition = animate ? 'transform .2s cubic-bezier(.22,1,.36,1), opacity .18s' : 'none';
+    p.style.opacity = String(pct);
+    p.style.transform = `translate(${Math.round(-100 + pct * 100)}%, -50%)`;
+  };
+
   msgsEl.addEventListener('touchstart', e => {
-    if (e.touches.length !== 1) return;
+    if (e.touches.length !== 1 || !$modal.hidden) return;
     sx = e.touches[0].clientX;
     sy = e.touches[0].clientY;
+    t0 = Date.now();
     mode = null;
     lastDx = 0;
     ticked = false;
+    touchedBubble = e.target.closest('.dm-bubble');
     activeRow = e.target.closest('.dm-row-msg');
   }, { passive: true });
 
@@ -3087,29 +3249,43 @@ function bindChatGestures(msgsEl, { getMessage, onQuickReply }) {
     if (!mode) {
       if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { sx = sy = 0; return; }
       if (Math.abs(dx) > 10) {
-        mode = dx < 0 ? 'times' : (activeRow ? 'reply' : null);
-        if (mode === 'times') {
+        if (dx < 0) {
+          mode = 'times';
           msgsEl.classList.add('reveal-times');
           msgsEl.querySelectorAll('.dm-row-msg').forEach(r => { r.style.transition = 'none'; });
-        } else if (mode === 'reply' && activeRow) {
+        } else if (touchedBubble && sx > 28 && activeRow) {
+          mode = 'reply';
           activeRow.style.transition = 'none';
+        } else if (threadEl && onExit) {
+          mode = 'exit';
+          threadEl.classList.add('swiping-exit');
+          threadEl.style.transition = 'none';
         }
       }
-      return;
+      if (!mode) return;
     }
     lastDx = dx;
     if (mode === 'times') {
+      e.preventDefault();
       const shift = Math.max(-64, Math.min(0, dx * 0.72));
       msgsEl.querySelectorAll('.dm-row-msg').forEach(r => { r.style.transform = `translateX(${shift}px)`; });
     } else if (mode === 'reply' && activeRow) {
+      e.preventDefault();
       const shift = Math.max(0, Math.min(58, dx * 0.65));
       activeRow.style.transform = `translateX(${shift}px)`;
       activeRow.classList.toggle('swiping-reply', shift >= 24);
       if (shift >= 42 && !ticked) { ticked = true; haptic('light'); }
+    } else if (mode === 'exit' && threadEl) {
+      e.preventDefault();
+      const shift = Math.max(0, dx);
+      threadEl.style.transform = `translate3d(${Math.round(shift)}px, 0, 0)`;
+      setPill(Math.min(1, shift / 90), false);
+      if (shift >= 88 && !ticked) { ticked = true; haptic('light'); }
     }
-  }, { passive: true });
+  }, { passive: false });
 
   const end = () => {
+    const dt = Math.max(16, Date.now() - t0);
     if (mode === 'times') {
       msgsEl.querySelectorAll('.dm-row-msg').forEach(r => {
         r.style.transition = 'transform .24s cubic-bezier(.22,1,.36,1)';
@@ -3124,8 +3300,21 @@ function bindChatGestures(msgsEl, { getMessage, onQuickReply }) {
         const msg = getMessage(activeRow.dataset.rmid);
         if (msg) onQuickReply(msg);
       }
+    } else if (mode === 'exit' && threadEl) {
+      setPill(0, true);
+      const vx = lastDx / dt;
+      if (lastDx >= 88 || (vx > 0.5 && lastDx > 40)) {
+        if (!ticked) haptic('light');
+        threadEl.style.transition = 'transform .2s cubic-bezier(.32, .72, 0, 1)';
+        threadEl.style.transform = 'translate3d(100%, 0, 0)';
+        setTimeout(() => { onExit?.(); }, 185);
+      } else {
+        threadEl.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
+        threadEl.style.transform = '';
+        setTimeout(() => threadEl.classList.remove('swiping-exit'), 240);
+      }
     }
-    sx = sy = 0; mode = null; activeRow = null;
+    sx = sy = 0; mode = null; activeRow = null; touchedBubble = null;
   };
   msgsEl.addEventListener('touchend', end, { passive: true });
   msgsEl.addEventListener('touchcancel', end, { passive: true });
@@ -3186,8 +3375,10 @@ async function viewDirectThread(t, otherUserId) {
   };
   $('#dm-reply-x')?.addEventListener('click', () => setReply(null));
   bindChatGestures(msgsEl, {
+    threadEl: $('#dm-thread'),
     getMessage: mid => messages.find(x => x.id === mid),
     onQuickReply: msg => setReply(msg),
+    onExit: () => (history.length > 1 ? history.back() : go('/direct')),
   });
   const scrollEnd = (smooth = false) => {
     if (!msgsEl) return;
@@ -3469,8 +3660,10 @@ async function viewGroupThread(t, groupId) {
   };
   $('#grp-reply-x')?.addEventListener('click', () => setReply(null));
   bindChatGestures(msgsEl, {
+    threadEl: $('#grp-thread'),
     getMessage: mid => messages.find(x => x.id === mid),
     onQuickReply: msg => setReply(msg),
+    onExit: () => (history.length > 1 ? history.back() : go('/direct')),
   });
   const syncSendDim = () => sendBtn.classList.toggle('dim', !inp.value.trim());
   inp.addEventListener('input', syncSendDim);
@@ -4787,18 +4980,23 @@ async function viewSignup(t) {
     if (window.scrollY > 10) { haptic('light'); window.scrollTo({ top: 0, behavior: 'smooth' }); }
   });
 
-  // iOS Left-Edge Swipe-Right to Go Back on any sub-screen!
+  // iOS Interactive Left-Edge Swipe-Right to Go Back on any sub-screen!
+  // (Direct & Group chats use bindChatGestures so swiping anywhere on the chat background exits.)
   const edgePill = document.createElement('div');
   edgePill.className = 'edge-back-pill';
   edgePill.innerHTML = ICON.chevLeft;
   document.body.appendChild(edgePill);
-  let esx = 0, esy = 0, edx = 0, edgeActive = false, edgeTicked = false;
+  let esx = 0, esy = 0, edx = 0, et0 = 0, edgeActive = false, edgeLocked = false, edgeTicked = false;
   document.addEventListener('touchstart', e => {
     const backBtn = $('#back-btn');
-    if (e.touches.length !== 1 || !backBtn || backBtn.hidden || !$modal.hidden || $('.story-viewer')) { edgeActive = false; return; }
+    if (e.touches.length !== 1 || !backBtn || backBtn.hidden || !$modal.hidden
+      || $('.story-viewer') || $('.lightbox') || document.body.classList.contains('dm-screen')) {
+      edgeActive = false; return;
+    }
     const x = e.touches[0].clientX;
-    if (x <= 24) {
-      esx = x; esy = e.touches[0].clientY; edx = 0; edgeActive = true; edgeTicked = false;
+    if (x <= 28) {
+      esx = x; esy = e.touches[0].clientY; edx = 0; et0 = Date.now();
+      edgeActive = true; edgeLocked = false; edgeTicked = false;
       edgePill.style.transition = 'none';
     } else edgeActive = false;
   }, { passive: true });
@@ -4806,20 +5004,43 @@ async function viewSignup(t) {
     if (!edgeActive) return;
     const dx = e.touches[0].clientX - esx;
     const dy = e.touches[0].clientY - esy;
-    if (Math.abs(dy) > 40 && dx < 20) { edgeActive = false; edgePill.style.opacity = '0'; edgePill.style.transform = 'translate(-100%, -50%)'; return; }
+    if (!edgeLocked) {
+      if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx)) {
+        edgeActive = false; return;
+      }
+      if (dx > 10 && dx > Math.abs(dy)) {
+        edgeLocked = true;
+        $view.classList.add('swiping-back');
+        $view.style.transition = 'none';
+      } else return;
+    }
+    e.preventDefault();
     edx = Math.max(0, dx);
-    const pct = Math.min(1, edx / 74);
+    const pct = Math.min(1, edx / 84);
     edgePill.style.opacity = String(pct);
     edgePill.style.transform = `translate(${Math.round(-100 + pct * 100)}%, -50%)`;
-    if (edx >= 72 && !edgeTicked) { edgeTicked = true; haptic('light'); }
-  }, { passive: true });
+    $view.style.transform = `translate3d(${Math.round(edx)}px, 0, 0)`;
+    if (edx >= 80 && !edgeTicked) { edgeTicked = true; haptic('light'); }
+  }, { passive: false });
   const endEdge = () => {
     if (!edgeActive) return;
-    edgeActive = false;
+    const wasLocked = edgeLocked;
+    edgeActive = false; edgeLocked = false;
     edgePill.style.transition = 'transform .2s cubic-bezier(.22,1,.36,1), opacity .18s';
     edgePill.style.opacity = '0';
     edgePill.style.transform = 'translate(-100%, -50%)';
-    if (edx >= 72) { history.length > 1 ? history.back() : go('/'); }
+    if (!wasLocked) { edx = 0; return; }
+    const vx = edx / Math.max(16, Date.now() - et0);
+    if (edx >= 80 || (vx > 0.5 && edx > 38)) {
+      if (!edgeTicked) haptic('light');
+      $view.style.transition = 'transform .2s cubic-bezier(.32, .72, 0, 1)';
+      $view.style.transform = 'translate3d(100%, 0, 0)';
+      setTimeout(() => { history.length > 1 ? history.back() : go('/'); }, 185);
+    } else {
+      $view.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)';
+      $view.style.transform = '';
+      setTimeout(() => $view.classList.remove('swiping-back'), 240);
+    }
     edx = 0;
   };
   document.addEventListener('touchend', endEdge, { passive: true });
