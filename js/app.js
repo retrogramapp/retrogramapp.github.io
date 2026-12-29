@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=13';
-import { APP_NAME, TAGLINE } from './config.js?v=13';
+import { api, DEMO } from './api.js?v=14';
+import { APP_NAME, TAGLINE } from './config.js?v=14';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=13';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=13';
+} from './filters.js?v=14';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=14';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -63,7 +63,11 @@ function csrcAttr(url) {
 const avatar = (u, size = 32) =>
   `<img class="avatar" width="${size}" height="${size}" ${csrcAttr(u?.avatar_url || DEFAULT_AVATAR)} decoding="async" alt="">`;
 
-const userLink = u => `<a class="uname" href="#/u/${esc(u.username)}">${esc(u.username)}</a>`;
+const vbadge = u => u?.is_verified
+  ? `<span class="vbadge" title="Verified" aria-label="Verified">${ICON.verified}</span>`
+  : '';
+
+const userLink = u => `<a class="uname" href="#/u/${esc(u.username)}">${esc(u.username)}${vbadge(u)}</a>`;
 
 function timeAgo(iso) {
   const s = Math.max(1, (Date.now() - new Date(iso)) / 1000);
@@ -148,6 +152,8 @@ const ICON = {
   pinPost: '<svg viewBox="0 0 24 24"><path d="M15.8 3.2 20.8 8.2l-1.5 1.5-1.3-.4-3.7 3.7.8 4.4-1.4 1.4-3.6-3.6-5.2 5.2-1.3-1.3 5.2-5.2-3.6-3.6L6.6 9l4.4.8 3.7-3.7-.4-1.3z"/></svg>',
   reply: '<svg viewBox="0 0 24 24"><path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/></svg>',
   chevLeft: '<svg viewBox="0 0 24 24"><path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>',
+  verified: '<svg viewBox="0 0 24 24"><path class="vb-bg" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.21 2.9.8 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34z"/><path class="vb-chk" d="M10.1 16.1 6.6 12.6l1.45-1.45 2.05 2.05 5.85-5.85 1.45 1.45z"/></svg>',
+  invite: '<svg viewBox="0 0 24 24"><path d="M15 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6zm9 4c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z"/></svg>',
 };
 
 // ---------------------------------------------------------------
@@ -479,6 +485,34 @@ function attachAutocomplete(inputEl, containerEl) {
     }, 180);
   });
   inputEl.addEventListener('blur', () => setTimeout(close, 180));
+}
+
+function openInviteFriendsModal() {
+  const me = api.currentUser();
+  const base = `${location.origin}${location.pathname}`;
+  const link = me ? `${base}#/u/${me.username}` : base;
+  const inviteTitle = me
+    ? `Join me on ${APP_NAME}! Follow @${me.username}:`
+    : `Join me on ${APP_NAME}!`;
+  const card = openModalCard(`
+    <h3>Invite Friends</h3>
+    <p class="modal-sub">Every account on ${esc(APP_NAME)} is private—share your link so friends can sign up and send you a follow request.</p>
+    <div class="invite-link-box" id="inv-link">${esc(link)}</div>
+    <div class="row" style="padding:0">
+      <button type="button" class="btn" id="inv-copy">Copy Link</button>
+      <button type="button" class="btn primary" id="inv-share">Share Invite</button>
+    </div>
+    <div style="margin-top:8px"><button type="button" class="btn wide" id="inv-close">Done</button></div>`);
+  $('#inv-close', card).addEventListener('click', closeModal);
+  $('#inv-copy', card).addEventListener('click', async () => {
+    haptic('light');
+    try { await navigator.clipboard.writeText(`${inviteTitle} ${link}`); toast('Invite link copied!'); }
+    catch { toast(link); }
+  });
+  $('#inv-share', card).addEventListener('click', () => {
+    closeModal();
+    shareLink(inviteTitle, link);
+  });
 }
 
 function openLegalModal() {
@@ -1253,7 +1287,7 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
       <div class="sv-head">
         <a href="#/u/${esc(g.user.username)}" id="sv-prof" style="display:flex;align-items:center;gap:8px;color:#fffaf3">
           ${avatar(g.user, 32)}
-          <div><b>${esc(g.user.username)}</b> <span style="opacity:.7;font-size:12px">${timeAgo(s.created_at)}</span></div>
+          <div><b>${esc(g.user.username)}${vbadge(g.user)}</b> <span style="opacity:.7;font-size:12px">${timeAgo(s.created_at)}</span></div>
         </a>
         ${s.close_friends_only ? '<span class="sv-cf-pill">★ Close Friends</span>' : ''}
         ${musHtml}
@@ -1833,7 +1867,7 @@ function postCard(p, { full = false } = {}) {
       <div class="post-user">
         <a href="#/u/${esc(p.user.username)}">${avatar(p.user, 32)}</a>
         <div class="post-user-meta">
-          <a href="#/u/${esc(p.user.username)}"><b>${esc(p.user.username)}</b></a>
+          <a href="#/u/${esc(p.user.username)}"><b class="uname-wrap">${esc(p.user.username)}${vbadge(p.user)}</b></a>
           ${locHtml}${musicMetaHtml}
         </div>
       </div>
@@ -2147,7 +2181,7 @@ const userRow = (u, { showFollow = false, removeBtn = false } = {}) => {
   return `<div class="user-row">
     <a class="user-row-main" href="#/u/${esc(u.username)}">
       ${avatar(u, 40)}
-      <span style="min-width:0"><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span>
+      <span style="min-width:0"><b class="uname-wrap">${esc(u.username)}${vbadge(u)}</b><small>${esc(u.full_name || '')}</small></span>
     </a>
     ${followHtml}${remHtml}
   </div>`;
@@ -2387,8 +2421,8 @@ async function viewFeed(t) {
     renderFeed();
     Promise.all([api.getFeed({ limit: PAGE }), api.getStoriesFeed().catch(() => storyGroups)]).then(([freshPosts, freshStories]) => {
       if (t !== current) return;
-      const oldSig = posts.map(p => `${p.id}:${p.like_count}:${p.comment_count}:${p.caption}`).join('|') + '||' + storyGroups.map(g => `${g.user.id}:${g.stories.length}:${g.hasUnseen}`).join('|');
-      const newSig = freshPosts.map(p => `${p.id}:${p.like_count}:${p.comment_count}:${p.caption}`).join('|') + '||' + freshStories.map(g => `${g.user.id}:${g.stories.length}:${g.hasUnseen}`).join('|');
+      const oldSig = posts.map(p => `${p.id}:${p.like_count}:${p.comment_count}:${p.caption}:${p.user?.is_verified ? 1 : 0}`).join('|') + '||' + storyGroups.map(g => `${g.user.id}:${g.stories.length}:${g.hasUnseen}`).join('|');
+      const newSig = freshPosts.map(p => `${p.id}:${p.like_count}:${p.comment_count}:${p.caption}:${p.user?.is_verified ? 1 : 0}`).join('|') + '||' + freshStories.map(g => `${g.user.id}:${g.stories.length}:${g.hasUnseen}`).join('|');
       posts = freshPosts;
       storyGroups = freshStories;
       hasMore = posts.length === PAGE;
@@ -2534,12 +2568,17 @@ async function viewProfile(t, username) {
   const mine = me.id === prof.id;
   const web = safeWebsite(prof.website);
 
+  $('#top-title').innerHTML = `${esc(prof.username)}${vbadge(prof)}`;
+
   if (mine) {
     setTopAction('Settings', () => go('/edit'));
   } else {
     setTopAction('•••', () => {
-      openSheet(`@${prof.username}`, [
-        { label: 'Send Direct Message', onClick: () => go(`/direct/${prof.id}`) },
+      const sheetItems = [];
+      if (prof.can_view_posts) {
+        sheetItems.push({ label: 'Send Direct Message', onClick: () => go(`/direct/${prof.id}`) });
+      }
+      sheetItems.push(
         {
           label: 'Share Profile',
           onClick: () => shareLink(`@${prof.username} on ${APP_NAME}`, `${location.origin}${location.pathname}#/u/${prof.username}`),
@@ -2567,21 +2606,29 @@ async function viewProfile(t, username) {
               route();
             } catch (err) { toast(err.message); }
           },
-        },
-      ]);
+        }
+      );
+      openSheet(`@${prof.username}`, sheetItems);
     });
   }
 
   const followLabel = prof.is_following ? '✓ Following' : prof.is_requested ? 'Requested' : '+ Follow';
   const followCls = prof.is_following ? 'green' : prof.is_requested ? '' : 'blue';
   const btns = mine
-    ? `<div class="profile-btns"><a class="btn" href="#/edit">Edit Your Profile</a></div>`
+    ? `<div class="profile-btns">
+         <a class="btn" href="#/edit">Edit Profile</a>
+         <button type="button" class="btn primary" id="prof-invite">Invite Friends</button>
+       </div>`
     : prof.is_blocked
       ? `<div class="profile-btns"><button id="unblock-btn" class="btn">Unblock</button></div>`
-      : `<div class="profile-btns">
-           <button id="follow-btn" class="btn ${followCls}">${followLabel}</button>
-           <a class="btn" href="#/direct/${esc(prof.id)}">Message</a>
-         </div>`;
+      : prof.can_view_posts
+        ? `<div class="profile-btns">
+             <button id="follow-btn" class="btn ${followCls}">${followLabel}</button>
+             <a class="btn" href="#/direct/${esc(prof.id)}">Message</a>
+           </div>`
+        : `<div class="profile-btns">
+             <button id="follow-btn" class="btn ${followCls}">${followLabel}</button>
+           </div>`;
 
   const highlights = prof.can_view_posts ? await api.getHighlights(prof.id).catch(() => []) : [];
   if (t !== current) return;
@@ -2613,8 +2660,7 @@ async function viewProfile(t, username) {
     </section>
     <section class="profile-bio">
       <div class="bio-name">
-        <b>${esc(prof.full_name || prof.username)}</b>
-        ${prof.is_private ? `<span class="lock-pill">Private</span>` : ''}
+        <b class="uname-wrap">${esc(prof.full_name || prof.username)}${vbadge(prof)}</b>
       </div>
       ${prof.bio ? `<p>${richText(prof.bio)}</p>` : ''}
       ${web ? `<a class="profile-website" href="${esc(web.href)}" target="_blank" rel="noopener noreferrer">${esc(web.label)}</a>` : ''}
@@ -2633,9 +2679,11 @@ async function viewProfile(t, username) {
       <div class="private-box">
         ${ICON.lock}
         <h3>${prof.is_blocked ? 'You blocked this account' : 'This Account is Private'}</h3>
-        <p>${prof.is_blocked ? 'Unblock to see their photos and videos.' : 'Follow this account to see their photos and videos.'}</p>
+        <p>${prof.is_blocked ? 'Unblock to see their photos and videos.' : `Follow @${esc(prof.username)} to see and interact with their photos and videos.`}</p>
       </div>
     `}`)) return;
+
+  $('#prof-invite')?.addEventListener('click', openInviteFriendsModal);
 
   $('#prof-avatar-tap')?.addEventListener('click', () => {
     if (prof.avatar_url) openLightbox(prof.avatar_url);
@@ -2768,77 +2816,38 @@ async function viewFollowList(t, username, which) {
 }
 
 // ---------------------------------------------------------------
-// Activity: Classic 2014 Following | You + Follow Requests
+// Activity: Your Notifications + Follow Requests (Private — no mutual spying!)
 // ---------------------------------------------------------------
 async function viewActivity(t) {
-  let tab = 'you';
-  if (!paint(t, `
-    <div class="sub-tabs">
-      <div class="segmented" id="act-tabs">
-        <button type="button" data-tab="following">Following</button>
-        <button type="button" data-tab="you" aria-pressed="true">You</button>
-      </div>
-    </div>
-    <div id="act-body">${spinner()}</div>`)) return;
+  paint(t, spinner());
+  const [items, reqs] = await Promise.all([api.getActivity(), api.getFollowRequests()]);
+  if (t !== current) return;
+  try { localStorage.setItem(seenKey(), items[0]?.created_at || new Date().toISOString()); } catch {}
+  $('#activity-dot').hidden = reqs.length === 0;
 
-  const body = $('#act-body');
-  const loadTab = async which => {
-    tab = which;
-    document.querySelectorAll('#act-tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tab === which)));
-    body.innerHTML = spinner();
-    if (which === 'you') {
-      const [items, reqs] = await Promise.all([api.getActivity(), api.getFollowRequests()]);
-      if (t !== current || tab !== 'you') return;
-      try { localStorage.setItem(seenKey(), items[0]?.created_at || new Date().toISOString()); } catch {}
-      $('#activity-dot').hidden = reqs.length === 0;
-      const reqBanner = reqs.length ? `
-        <a class="req-banner" href="#/requests">
-          <span class="req-count">${reqs.length}</span>
-          <span>Follow Requests</span>
-          <span class="muted">Approve or ignore ›</span>
-        </a>` : '';
-      const row = i => {
-        const who = userLink(i.user);
-        const text = i.type === 'like' ? `${who} liked your post.`
-          : i.type === 'comment' ? `${who} commented: ${richText(i.body)}`
-          : i.type === 'tag' ? `${who} tagged you in a photo.`
-          : `${who} started following you.`;
-        const right = i.post
-          ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
-          : '';
-        return `<div class="activity-row">
-          <a href="#/u/${esc(i.user.username)}">${avatar(i.user, 36)}</a>
-          <p>${text} <span class="ago">${timeAgo(i.created_at)}</span></p>${right}</div>`;
-      };
-      body.innerHTML = `${reqBanner}<div class="list">${items.length ? items.map(row).join('')
-        : '<div class="empty small"><p>When people like, comment, tag you, or follow you, it’ll appear here.</p></div>'}</div>`;
-      hydrateCachedImages(body);
-    } else {
-      const items = await api.getFollowingActivity();
-      if (t !== current || tab !== 'following') return;
-      const row = i => {
-        const who = userLink(i.user);
-        const text = i.type === 'like' ? `${who} liked ${userLink(i.post.user)}’s post.`
-          : i.type === 'comment' ? `${who} commented on ${userLink(i.post.user)}’s post: ${richText(i.body)}`
-          : `${who} started following ${userLink(i.target)}.`;
-        const right = i.post
-          ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
-          : '';
-        return `<div class="activity-row">
-          <a href="#/u/${esc(i.user.username)}">${avatar(i.user, 36)}</a>
-          <p>${text} <span class="ago">${timeAgo(i.created_at)}</span></p>${right}</div>`;
-      };
-      body.innerHTML = `<div class="list">${items.length ? items.map(row).join('')
-        : '<div class="empty small"><p>Follow people to see what they like and who they follow here.</p></div>'}</div>`;
-      hydrateCachedImages(body);
-    }
+  const reqBanner = reqs.length ? `
+    <a class="req-banner" href="#/requests">
+      <span class="req-count">${reqs.length}</span>
+      <span>Follow Requests</span>
+      <span class="muted">Approve or ignore ›</span>
+    </a>` : '';
+
+  const row = i => {
+    const who = userLink(i.user);
+    const text = i.type === 'like' ? `${who} liked your post.`
+      : i.type === 'comment' ? `${who} commented: ${richText(i.body)}`
+      : i.type === 'tag' ? `${who} tagged you in a photo.`
+      : `${who} started following you.`;
+    const right = i.post
+      ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
+      : '';
+    return `<div class="activity-row">
+      <a href="#/u/${esc(i.user.username)}">${avatar(i.user, 36)}</a>
+      <p>${text} <span class="ago">${timeAgo(i.created_at)}</span></p>${right}</div>`;
   };
 
-  $('#act-tabs').addEventListener('click', e => {
-    const b = e.target.closest('button[data-tab]');
-    if (b && b.dataset.tab !== tab) loadTab(b.dataset.tab);
-  });
-  loadTab('you');
+  paint(t, `${reqBanner}<div class="list">${items.length ? items.map(row).join('')
+    : '<div class="empty small"><p>When people like, comment, tag you, or follow you, it’ll appear here.</p></div>'}</div>`);
 }
 
 async function viewFollowRequests(t) {
@@ -2934,7 +2943,7 @@ async function viewDirectInbox(t) {
         return `<a class="dm-row ${c.unread ? 'unread' : ''}" href="#/direct/${esc(c.user.id)}">
           ${avatar(c.user, 44)}
           <div class="dm-row-body">
-            <div class="dm-row-top"><b>${esc(c.user.username)}</b><span class="ago">${timeAgo(c.last.created_at)}</span></div>
+            <div class="dm-row-top"><b class="uname-wrap">${esc(c.user.username)}${vbadge(c.user)}</b><span class="ago">${timeAgo(c.last.created_at)}</span></div>
             <div class="dm-preview">${esc(preview)}</div>
           </div>
           ${c.unread ? '<span class="dm-dot"></span>' : ''}
@@ -3117,7 +3126,7 @@ async function viewDirectThread(t, otherUserId) {
     document.body.classList.remove('dm-screen');
     return paint(t, '<div class="empty"><h3>User not found</h3></div>');
   }
-  $('#top-title').innerHTML = `<a class="top-peer" href="#/u/${esc(peer.username)}">${avatar(peer, 26)}<span>${esc(peer.username)}</span></a>`;
+  $('#top-title').innerHTML = `<a class="top-peer" href="#/u/${esc(peer.username)}">${avatar(peer, 26)}<span>${esc(peer.username)}</span>${vbadge(peer)}</a>`;
   hydrateCachedImages($('.topbar'));
   setTopAction('Profile', () => go(`/u/${peer.username}`));
   checkDirectBadge();
@@ -3591,13 +3600,21 @@ async function viewExplore(t) {
     </div>
     <div id="results" class="list" hidden></div>
     <div id="explore-browse">
+      <div class="invite-banner">
+        <span class="invite-banner-ico">${ICON.invite}</span>
+        <div class="invite-banner-txt">
+          <b>Invite Friends to ${esc(APP_NAME)}</b>
+          <small>Share your profile link so friends can request to follow you</small>
+        </div>
+        <button type="button" class="btn sm primary" id="exp-invite">Invite</button>
+      </div>
       ${renderRecents()}
       ${suggested.length ? `
         <h2 class="page-title">Suggested for You</h2>
         <div class="suggest-strip" id="suggest-strip">${suggested.map(u => `
           <div class="suggest-card">
             <a href="#/u/${esc(u.username)}">${avatar(u, 52)}</a>
-            <a href="#/u/${esc(u.username)}"><b>${esc(u.username)}</b></a>
+            <a href="#/u/${esc(u.username)}"><b class="uname-wrap">${esc(u.username)}${vbadge(u)}</b></a>
             <small>${esc(u.full_name || 'Retrogram')}</small>
             <button class="btn blue" data-follow-uid="${esc(u.id)}" data-following="0">+ Follow</button>
           </div>`).join('')}</div>` : ''}
@@ -3605,10 +3622,11 @@ async function viewExplore(t) {
         <div class="tag-chips">${topTags.slice(0, 12).map(x =>
           `<a class="tag-chip" href="#/tag/${encodeURIComponent(x.tag)}">#${esc(x.tag)}</a>`).join('')}</div>` : ''}
       <h2 class="page-title">Explore Photos</h2>
-      <div id="explore-grid">${posts.length ? grid(posts) : '<div class="empty small"><p>No photos yet. Be the first!</p></div>'}</div>
+      <div id="explore-grid">${posts.length ? grid(posts) : '<div class="empty small"><p>Follow friends to see their photos here.</p></div>'}</div>
       ${hasMore ? '<div class="load-more-wrap"><button class="btn" id="exp-more">Load more</button></div>' : ''}
     </div>`)) return;
 
+  $('#exp-invite')?.addEventListener('click', openInviteFriendsModal);
   if ($('#suggest-strip')) wireInlineFollows($('#suggest-strip'));
 
   const input = $('#search'), clearBtn = $('#search-clear'), tabs = $('#search-tabs'), results = $('#results'), browse = $('#explore-browse');
@@ -4360,15 +4378,16 @@ async function viewEdit(t) {
       <label>Name<input id="full-name" maxlength="60" value="${esc(me.full_name || '')}"></label>
       <label>Website<input id="website" maxlength="120" placeholder="https://example.com" value="${esc(me.website || '')}"></label>
       <label><span class="field-head">Bio<span class="char-cnt" id="bio-cnt">${(me.bio || '').length} / 150</span></span><textarea id="bio" maxlength="150" rows="3">${esc(me.bio || '')}</textarea></label>
-      <label class="toggle-row">
-        <span>Private Account<small>Only approved followers can see your posts</small></span>
-        <input type="checkbox" class="ios-switch" id="is-private" ${me.is_private ? 'checked' : ''}>
-      </label>
       <button class="btn primary wide" type="submit">Save Changes</button>
     </form>
     <div class="card">
       <h2 class="page-title">Privacy & Content</h2>
       <div class="list">
+        <button type="button" class="user-row" id="edit-invite" style="width:100%;background:none;border:0;text-align:left">
+          <span class="topic-icon">${ICON.invite}</span>
+          <span style="flex:1"><b>Invite Friends</b><small>Share your link so friends can join and follow you</small></span>
+          <span class="muted">›</span>
+        </button>
         <a class="user-row" href="#/close-friends">
           <span class="topic-icon" style="color:#4e9629">★</span>
           <span style="flex:1"><b>Close Friends</b><small>Choose who sees your green-ring stories</small></span>
@@ -4379,6 +4398,10 @@ async function viewEdit(t) {
           <span style="flex:1"><b>Archived Posts</b><small>Posts hidden from your profile grid</small></span>
           <span class="muted">›</span>
         </a>
+        <div class="user-row" style="font-size:12px;color:var(--muted);line-height:1.4">
+          <span class="topic-icon" style="width:32px;height:32px">${ICON.lock}</span>
+          <span>All Retrogram accounts are private — only approved followers can view or interact with your posts.</span>
+        </div>
       </div>
     </div>
     <div class="card form">
@@ -4418,6 +4441,7 @@ async function viewEdit(t) {
       ${DEMO ? '<button class="btn wide danger" id="reset-demo">Reset demo data</button>' : ''}
     </div>`)) return;
 
+  $('#edit-invite')?.addEventListener('click', openInviteFriendsModal);
   $('#avatar-preview').addEventListener('click', () => $('#avatar-file').click());
   $('#bio').addEventListener('input', e => { $('#bio-cnt').textContent = `${e.target.value.length} / 150`; });
   $('#avatar-file').addEventListener('change', e => {
@@ -4463,7 +4487,6 @@ async function viewEdit(t) {
         fullName: $('#full-name').value.trim(),
         website: $('#website').value.trim(),
         bio: $('#bio').value.trim(),
-        isPrivate: $('#is-private').checked,
         avatarBlob,
         removeAvatar,
       });
@@ -4516,7 +4539,7 @@ async function viewEdit(t) {
   $('#logout').addEventListener('click', async () => { await api.signOut(); go('/login'); });
   $('#reset-demo')?.addEventListener('click', async () => {
     if (!(await openConfirm({ title: 'Erase all demo accounts and posts in this browser?', confirmLabel: 'Reset Demo' }))) return;
-    localStorage.removeItem('retrogram-demo-v5');
+    localStorage.removeItem('retrogram-demo-v6');
     location.hash = '';
     location.reload();
   });

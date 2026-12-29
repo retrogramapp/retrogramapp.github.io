@@ -1,14 +1,14 @@
 // Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
 // close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=13';
-import { primeCachedBlob } from './media-cache.js?v=13';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=14';
+import { primeCachedBlob } from './media-cache.js?v=14';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
 let me = null;
 
-const USER_COLS = 'id, username, full_name, avatar_url, is_private';
+const USER_COLS = 'id, username, full_name, avatar_url, is_private, is_verified';
 const POST_SELECT =
   `id, image_url, caption, filter, location, media_type, video_url, duration_sec, hashtags,
    media_items, music, is_pinned, is_archived, comments_disabled, created_at, user_id,
@@ -219,10 +219,7 @@ export const api = {
   async getProfile(username) {
     const p = chk(await sb.from('profiles').select('*').eq('username', username.toLowerCase()).maybeSingle());
     if (!p) return null;
-    const [posts, followers, following, followRow, reqRow, blockRow, muteRow] = await Promise.all([
-      sb.from('posts').select('id', { count: 'exact', head: true }).eq('user_id', p.id).eq('is_archived', false),
-      sb.from('follows').select('follower_id', { count: 'exact', head: true }).eq('following_id', p.id),
-      sb.from('follows').select('following_id', { count: 'exact', head: true }).eq('follower_id', p.id),
+    const [followRow, reqRow, blockRow, muteRow] = await Promise.all([
       me && me.id !== p.id
         ? sb.from('follows').select('follower_id').eq('follower_id', me.id).eq('following_id', p.id).maybeSingle()
         : Promise.resolve({ data: null }),
@@ -239,12 +236,14 @@ export const api = {
     const isFollowing = !!followRow.data;
     const isRequested = !!reqRow.data;
     const isBlocked = !!blockRow.data;
-    const canView = !isBlocked && (me?.id === p.id || !p.is_private || isFollowing);
+    const canView = !isBlocked && (me?.id === p.id || isFollowing);
     return {
       ...p,
-      post_count: posts.count || 0,
-      follower_count: followers.count || 0,
-      following_count: following.count || 0,
+      is_private: true,
+      is_verified: !!p.is_verified,
+      post_count: p.post_count || 0,
+      follower_count: p.follower_count || 0,
+      following_count: p.following_count || 0,
       is_following: isFollowing,
       is_requested: isRequested,
       is_blocked: isBlocked,
@@ -253,13 +252,13 @@ export const api = {
     };
   },
 
-  async updateProfile({ username, fullName, bio, website, isPrivate, avatarBlob, removeAvatar = false }) {
+  async updateProfile({ username, fullName, bio, website, avatarBlob, removeAvatar = false }) {
     requireMe();
     const patch = {
       full_name: fullName || null,
       bio: bio || null,
       website: website || null,
-      is_private: !!isPrivate,
+      is_private: true,
     };
     if (username !== undefined) {
       const cleanU = username.toLowerCase().trim();
@@ -281,17 +280,9 @@ export const api = {
 
   async follow(userId) {
     requireMe();
-    const target = chk(await sb.from('profiles').select('id, is_private').eq('id', userId).maybeSingle());
-    if (!target) throw new Error('User not found.');
-    if (target.is_private) {
-      const { error } = await sb.from('follow_requests').insert({ requester_id: me.id, target_id: userId });
-      if (error && error.code !== '23505') throw new Error(friendly(error.message));
-      return { status: 'requested' };
-    }
-    const { error } = await sb.from('follows').insert({ follower_id: me.id, following_id: userId });
+    const { error } = await sb.from('follow_requests').insert({ requester_id: me.id, target_id: userId });
     if (error && error.code !== '23505') throw new Error(friendly(error.message));
-    invalidateGraphCache();
-    return { status: 'following' };
+    return { status: 'requested' };
   },
 
   async unfollow(userId) {

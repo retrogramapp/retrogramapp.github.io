@@ -2,7 +2,7 @@
 // including Carousels, Music, Stories, Close Friends, Highlights, Notes, Group Chats,
 // DM Replies/Reactions, Pin/Archive/Comments-Off, Mutes, Saved Collections & Keyword Search.
 
-const KEY = 'retrogram-demo-v5';
+const KEY = 'retrogram-demo-v6';
 let db = load();
 let me = null;
 const listeners = [];
@@ -18,7 +18,8 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random(
 const ago = mins => new Date(Date.now() - mins * 60000).toISOString();
 const ahead = hrs => new Date(Date.now() + hrs * 3600000).toISOString();
 const pub = u => u && ({
-  id: u.id, username: u.username, full_name: u.full_name, avatar_url: u.avatar_url, is_private: !!u.is_private,
+  id: u.id, username: u.username, full_name: u.full_name, avatar_url: u.avatar_url,
+  is_private: true, is_verified: !!u.is_verified,
 });
 const userById = id => db.users.find(u => u.id === id);
 const wait = () => new Promise(r => setTimeout(r, 35));
@@ -76,13 +77,13 @@ function avatarArt(seed, letter) {
 
 function seed() {
   const people = [
-    ['sunny.days', 'Sunny Rivera', 'chasing golden hour ☀️\ntampa, fl', 'https://retrogramapp.github.io', false],
-    ['mike_shoots', 'Mike Chen', 'film nerd. 35mm forever. #analog', null, false],
-    ['coffee.and.film', 'Jess Park', 'coffee first, photos second ☕', null, false],
-    ['film.vault', 'Alex Mercer', 'private 35mm archive 🎞️', null, true],
+    ['sunny.days', 'Sunny Rivera', 'chasing golden hour ☀️', 'https://retrogramapp.github.io', true, true],
+    ['mike_shoots', 'Mike Chen', 'film nerd. 35mm forever. #analog', null, true, true],
+    ['coffee.and.film', 'Jess Park', 'coffee first, photos second ☕', null, true, false],
+    ['film.vault', 'Alex Mercer', 'private 35mm archive 🎞️', null, true, false],
   ];
-  const users = people.map(([username, full_name, bio, website, is_private], i) => ({
-    id: uid(), username, full_name, bio, website, is_private,
+  const users = people.map(([username, full_name, bio, website, is_private, is_verified], i) => ({
+    id: uid(), username, full_name, bio, website, is_private: true, is_verified: !!is_verified,
     email: `${username}@demo.local`, password: 'demo',
     avatar_url: avatarArt(i, username[0]), created_at: ago(60 * 24 * 30),
   }));
@@ -179,7 +180,6 @@ function canViewUser(targetId) {
   if (!u) return false;
   if (me && isBlockedBetween(me.id, targetId)) return false;
   if (me && me.id === targetId) return true;
-  if (!u.is_private) return true;
   return !!me && db.follows.some(f => f.follower_id === me.id && f.following_id === targetId);
 }
 
@@ -226,7 +226,7 @@ export const api = {
     if (db.users.some(u => u.email === email.toLowerCase())) throw new Error('That email already has an account.');
     if (!(await this.usernameAvailable(username))) throw new Error('That username is taken.');
     const u = {
-      id: uid(), username, full_name: fullName || null, bio: null, website: null, is_private: false,
+      id: uid(), username, full_name: fullName || null, bio: null, website: null, is_private: true, is_verified: false,
       avatar_url: null, email: email.toLowerCase(), password, created_at: new Date().toISOString(),
     };
     db.users.push(u);
@@ -271,7 +271,7 @@ export const api = {
         me.username = cleanU;
       }
     }
-    me.full_name = fullName || null; me.bio = bio || null; me.website = website || null; me.is_private = !!isPrivate;
+    me.full_name = fullName || null; me.bio = bio || null; me.website = website || null; me.is_private = true;
     if (removeAvatar) me.avatar_url = null;
     else if (avatarBlob) me.avatar_url = await shrink(avatarBlob, 240);
     save();
@@ -283,16 +283,10 @@ export const api = {
     if (userId === me.id) return { status: 'self' };
     const target = userById(userId);
     if (!target) throw new Error('User not found.');
-    if (target.is_private) {
-      if (!db.follow_requests.some(r => r.requester_id === me.id && r.target_id === userId)) {
-        db.follow_requests.push({ requester_id: me.id, target_id: userId, created_at: new Date().toISOString() }); save();
-      }
-      return { status: 'requested' };
+    if (!db.follow_requests.some(r => r.requester_id === me.id && r.target_id === userId)) {
+      db.follow_requests.push({ requester_id: me.id, target_id: userId, created_at: new Date().toISOString() }); save();
     }
-    if (!db.follows.some(f => f.follower_id === me.id && f.following_id === userId)) {
-      db.follows.push({ follower_id: me.id, following_id: userId, created_at: new Date().toISOString() }); save();
-    }
-    return { status: 'following' };
+    return { status: 'requested' };
   },
   async unfollow(userId) {
     requireMe();
