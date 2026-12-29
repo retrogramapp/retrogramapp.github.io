@@ -1,8 +1,8 @@
 // Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
 // close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=14';
-import { primeCachedBlob } from './media-cache.js?v=14';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=15';
+import { primeCachedBlob } from './media-cache.js?v=15';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
@@ -219,9 +219,12 @@ export const api = {
   async getProfile(username) {
     const p = chk(await sb.from('profiles').select('*').eq('username', username.toLowerCase()).maybeSingle());
     if (!p) return null;
-    const [followRow, reqRow, blockRow, muteRow] = await Promise.all([
+    const [followRow, followsMeRow, reqRow, blockRow, muteRow] = await Promise.all([
       me && me.id !== p.id
         ? sb.from('follows').select('follower_id').eq('follower_id', me.id).eq('following_id', p.id).maybeSingle()
+        : Promise.resolve({ data: null }),
+      me && me.id !== p.id
+        ? sb.from('follows').select('follower_id').eq('follower_id', p.id).eq('following_id', me.id).maybeSingle()
         : Promise.resolve({ data: null }),
       me && me.id !== p.id
         ? sb.from('follow_requests').select('requester_id').eq('requester_id', me.id).eq('target_id', p.id).maybeSingle()
@@ -234,6 +237,7 @@ export const api = {
         : Promise.resolve({ data: null }),
     ]);
     const isFollowing = !!followRow.data;
+    const followsMe = !!followsMeRow.data;
     const isRequested = !!reqRow.data;
     const isBlocked = !!blockRow.data;
     const canView = !isBlocked && (me?.id === p.id || isFollowing);
@@ -245,6 +249,8 @@ export const api = {
       follower_count: p.follower_count || 0,
       following_count: p.following_count || 0,
       is_following: isFollowing,
+      follows_me: followsMe,
+      is_mutual: !isBlocked && isFollowing && followsMe,
       is_requested: isRequested,
       is_blocked: isBlocked,
       is_muted: !!muteRow.data,
@@ -337,6 +343,20 @@ export const api = {
       getMyFollowingSet(),
     ]);
     return chk(rows).map(r => r.u).filter(Boolean).map(u => ({ ...u, is_following: mySet.has(u.id) }));
+  },
+
+  async getMutuals() {
+    requireMe();
+    const [followingRes, followersRes, blockedSet] = await Promise.all([
+      sb.from('follows').select(`u:profiles!follows_following_id_fkey(${USER_COLS})`).eq('follower_id', me.id),
+      sb.from('follows').select('follower_id').eq('following_id', me.id),
+      getBlockedSet(),
+    ]);
+    const followerIds = new Set(chk(followersRes).map(r => r.follower_id));
+    return chk(followingRes)
+      .map(r => r.u)
+      .filter(u => u && followerIds.has(u.id) && !blockedSet.has(u.id))
+      .map(u => ({ ...u, is_following: true, is_mutual: true }));
   },
 
   async getSuggestedUsers(limit = 8) {
@@ -1004,21 +1024,24 @@ export const api = {
 
   async getDirectThread(otherUserId) {
     requireMe();
-    const [peerRes, msgsRes] = await Promise.all([
+    const [peerRes, msgsRes, f1Res, f2Res] = await Promise.all([
       sb.from('profiles').select(USER_COLS).eq('id', otherUserId).maybeSingle(),
       sb.from('direct_messages')
         .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, reply_to_id, read_at, liked_by_recipient, reaction, created_at,
                  shared_post:posts!direct_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .or(`and(sender_id.eq.${me.id},recipient_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},recipient_id.eq.${me.id})`)
         .order('created_at', { ascending: true }).limit(150),
+      sb.from('follows').select('follower_id').eq('follower_id', me.id).eq('following_id', otherUserId).maybeSingle(),
+      sb.from('follows').select('follower_id').eq('follower_id', otherUserId).eq('following_id', me.id).maybeSingle(),
     ]);
     const peer = chk(peerRes);
     const messages = chk(msgsRes);
+    const isMutual = !!f1Res.data && !!f2Res.data;
     const unreadIds = messages.filter(m => m.recipient_id === me.id && !m.read_at).map(m => m.id);
     if (unreadIds.length) {
       await sb.from('direct_messages').update({ read_at: new Date().toISOString() }).in('id', unreadIds);
     }
-    return { peer, messages };
+    return { peer, messages, isMutual };
   },
 
   async markDirectRead(otherUserId) {
@@ -1080,7 +1103,7 @@ export const api = {
       const up = await uploadMedia(imageBlob, `dm-${crypto.randomUUID()}.jpg`, 'image/jpeg');
       imageUrl = up.url; imagePath = up.path;
     }
-    return chk(await sb.from('direct_messages')
+    const { data, error } = await sb.from('direct_messages')
       .insert({
         sender_id: me.id,
         recipient_id: recipientId,
@@ -1092,7 +1115,12 @@ export const api = {
       })
       .select(`id, sender_id, recipient_id, body, image_url, shared_post_id, reply_to_id, read_at, liked_by_recipient, reaction, created_at,
                shared_post:posts!direct_messages_shared_post_id_fkey(id, image_url, caption, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
-      .single());
+      .single();
+    if (error) {
+      if (/row-level security/i.test(error.message)) throw new Error('You can only message mutuals (people who follow you back).');
+      throw new Error(friendly(error.message));
+    }
+    return data;
   },
 
   // ---------- Group Chats ----------

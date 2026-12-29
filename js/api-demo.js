@@ -249,6 +249,7 @@ export const api = {
     const u = db.users.find(x => x.username === username.toLowerCase());
     if (!u) return null;
     const isFollowing = !!me && db.follows.some(f => f.follower_id === me.id && f.following_id === u.id);
+    const followsMe = !!me && db.follows.some(f => f.follower_id === u.id && f.following_id === me.id);
     const isRequested = !!me && db.follow_requests.some(r => r.requester_id === me.id && r.target_id === u.id);
     const isBlocked = !!me && db.blocks.some(b => b.blocker_id === me.id && b.blocked_id === u.id);
     return {
@@ -256,7 +257,9 @@ export const api = {
       post_count: db.posts.filter(p => p.user_id === u.id && !p.is_archived).length,
       follower_count: db.follows.filter(f => f.following_id === u.id).length,
       following_count: db.follows.filter(f => f.follower_id === u.id).length,
-      is_following: isFollowing, is_requested: isRequested, is_blocked: isBlocked, is_muted: isMuted(u.id),
+      is_following: isFollowing, follows_me: followsMe,
+      is_mutual: !isBlocked && isFollowing && followsMe,
+      is_requested: isRequested, is_blocked: isBlocked, is_muted: isMuted(u.id),
       can_view_posts: canViewUser(u.id),
     };
   },
@@ -675,9 +678,19 @@ export const api = {
     }
     return [...map.values()];
   },
+  async getMutuals() {
+    requireMe();
+    const myFollowing = new Set(db.follows.filter(f => f.follower_id === me.id).map(f => f.following_id));
+    const myFollowers = new Set(db.follows.filter(f => f.following_id === me.id).map(f => f.follower_id));
+    return db.users
+      .filter(u => u.id !== me.id && myFollowing.has(u.id) && myFollowers.has(u.id) && !isBlockedBetween(me.id, u.id))
+      .map(u => ({ ...pub(u), is_following: true, is_mutual: true }));
+  },
   async getDirectThread(otherUserId) {
     requireMe();
     const peer = pub(userById(otherUserId));
+    const isMutual = db.follows.some(f => f.follower_id === me.id && f.following_id === otherUserId)
+      && db.follows.some(f => f.follower_id === otherUserId && f.following_id === me.id);
     const messages = db.direct_messages
       .filter(m => (m.sender_id === me.id && m.recipient_id === otherUserId) || (m.sender_id === otherUserId && m.recipient_id === me.id))
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
@@ -686,7 +699,7 @@ export const api = {
         const sp = m.shared_post_id ? db.posts.find(x => x.id === m.shared_post_id) : null;
         return { ...m, shared_post: sp ? { id: sp.id, image_url: sp.image_url, caption: sp.caption, user: pub(userById(sp.user_id)) } : null };
       });
-    save(); return { peer, messages };
+    save(); return { peer, messages, isMutual };
   },
   async markDirectRead(otherUserId) {
     if (!me) return;
@@ -704,6 +717,9 @@ export const api = {
   subscribeDirectTyping() { return { sendTyping() {}, unsubscribe() {} }; },
   async sendDirectMessage({ recipientId, body = '', imageBlob = null, sharedPostId = null, replyToId = null }) {
     requireMe();
+    const mutual = db.follows.some(f => f.follower_id === me.id && f.following_id === recipientId)
+      && db.follows.some(f => f.follower_id === recipientId && f.following_id === me.id);
+    if (!mutual) throw new Error('You can only message mutuals (people who follow you back).');
     const m = {
       id: uid(), sender_id: me.id, recipient_id: recipientId,
       body: body.trim() || null, image_url: imageBlob ? await shrink(imageBlob, 640) : null,

@@ -785,40 +785,88 @@ body.kb-open .comment-dock { bottom: 0; }
 .dm-thread {
   display: flex; flex-direction: column;
   height: calc(var(--vvh, 100dvh) - var(--bar-h) - var(--top-offset));
-  background: var(--paper); overflow: hidden;
+  background: var(--bg); overflow: hidden;
+  --im-me-bg: linear-gradient(180deg, #f3dac1 0%, #e0b088 47%, #d0996e 52%, #c1875b 100%);
+  --im-me-border: #8b5936;
+  --im-me-tail: #c48b5f;
+  --im-me-txt: #1f120a;
+  --im-me-txt-sh: 0 1px 0 rgba(255, 248, 236, .48);
+  --im-me-shine: linear-gradient(180deg, rgba(255,253,248,.74) 0%, rgba(255,250,242,.18) 100%);
+  --im-them-bg: linear-gradient(180deg, #ffffff 0%, #f1e9df 48%, #e4d9cc 53%, #d8ccc0 100%);
+  --im-them-border: #aba092;
+  --im-them-tail: #dcd0c4;
+  --im-them-txt: #1b1511;
+  --im-them-txt-sh: 0 1px 0 rgba(255,255,255,.78);
+  --im-them-shine: linear-gradient(180deg, rgba(255,255,255,.88) 0%, rgba(255,255,255,.22) 100%);
+  --im-bar-bg: linear-gradient(180deg, #ebe3d8 0%, #d9cfc2 50%, #cdc1b3 100%);
+  --im-bar-edge: #b4a798;
+  --im-inp-bg: #fffdf9;
+  --im-inp-sh: inset 0 2px 4px rgba(45,28,16,.24), 0 1px 0 rgba(255,255,255,.75);
+}
+[data-theme="dark"] .dm-thread {
+  background: #141415;
+  --im-me-bg: linear-gradient(180deg, #bc8b69 0%, #946243 47%, #7e4e31 52%, #693f24 100%);
+  --im-me-border: #3d2110;
+  --im-me-tail: #6e4226;
+  --im-me-txt: #fffaf3;
+  --im-me-txt-sh: 0 -1px 0 rgba(28, 12, 4, .58);
+  --im-me-shine: linear-gradient(180deg, rgba(255,246,236,.38) 0%, rgba(255,246,236,.05) 100%);
+  --im-them-bg: linear-gradient(180deg, #43403e 0%, #312e2d 48%, #272524 53%, #1f1e1d 100%);
+  --im-them-border: #524e4b;
+  --im-them-tail: #22201f;
+  --im-them-txt: #f3f1ef;
+  --im-them-txt-sh: 0 -1px 0 rgba(0,0,0,.5);
+  --im-them-shine: linear-gradient(180deg, rgba(255,255,255,.2) 0%, rgba(255,255,255,.02) 100%);
+  --im-bar-bg: linear-gradient(180deg, #2b2928 0%, #1f1d1c 50%, #171616 100%);
+  --im-bar-edge: #0a0909;
+  --im-inp-bg: #111112;
+  --im-inp-sh: inset 0 2px 5px rgba(0,0,0,.65), 0 1px 0 rgba(255,255,255,.07);
 }
 .dm-msgs {
   flex: 1; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
-  padding: 12px 12px 16px; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 14px 18px; display: flex; flex-direction: column; gap: 8px;
 }
+/* Classic 2011 iOS 5 embossed top channel label & centered timestamp */
+.dm-channel-hdr {
+  display: flex; align-items: center; gap: 10px; margin: 2px 0 -2px;
+  color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .01em;
+  text-shadow: var(--emboss);
+}
+.dm-channel-hdr::before, .dm-channel-hdr::after {
+  content: ""; flex: 1; height: 1px; background: var(--line);
+  box-shadow: 0 1px 0 rgba(255,255,255,.35);
+}
+[data-theme="dark"] .dm-channel-hdr::before,
+[data-theme="dark"] .dm-channel-hdr::after { box-shadow: none; }
 .dm-time-div {
-  align-self: center; margin: 10px 0 6px; padding: 3px 10px; border-radius: 10px;
-  font-size: 11px; font-weight: 600; letter-spacing: .01em; color: var(--muted);
-  background: var(--line-soft);
+  align-self: center; margin: 6px 0 3px; padding: 0;
+  font-size: 11.5px; font-weight: 700; letter-spacing: -.01em; color: var(--muted);
+  text-shadow: var(--emboss);
 }
 .dm-row-msg {
-  display: flex; align-items: flex-end; gap: 7px; position: relative; width: 100%;
+  display: flex; align-items: flex-end; gap: 8px; position: relative; width: 100%;
   transition: transform .24s cubic-bezier(.22, 1, .36, 1);
   will-change: transform;
 }
-.dm-row-msg.me { justify-content: flex-end; }
-.dm-row-msg.them { justify-content: flex-start; }
-.dm-row-msg.grouped { margin-top: -4px; }
-.dm-row-msg.has-rx { margin-bottom: 10px; }
+.dm-row-msg.me { justify-content: flex-end; padding-right: 4px; }
+.dm-row-msg.them { justify-content: flex-start; padding-left: 2px; }
+.dm-msgs .empty.small { background: transparent; }
+.dm-row-msg.grouped { margin-top: 0; }
+.dm-row-msg.has-rx { margin-bottom: 11px; }
 .dm-row-msg.pop-in { animation: msgPop .22s cubic-bezier(.22, 1, .36, 1); }
 @keyframes msgPop { from { opacity: 0; transform: translateY(8px) scale(.95); } to { opacity: 1; transform: none; } }
 
-.dm-mini-av { width: 24px; height: 24px; flex: none; align-self: flex-end; }
+.dm-mini-av { width: 24px; height: 24px; flex: none; align-self: flex-end; margin-bottom: 2px; }
 .dm-mini-av .avatar { width: 24px; height: 24px; border-radius: 50%; }
 .dm-mini-av.ghost { visibility: hidden; pointer-events: none; }
 
 .dm-side-time {
   position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
-  font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap;
+  font-size: 11px; font-weight: 600; color: var(--muted); white-space: nowrap;
   opacity: 0; transition: opacity .18s ease; pointer-events: none;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums; text-shadow: var(--emboss);
 }
-.dm-msgs.reveal-times .dm-side-time { opacity: .9; }
+.dm-msgs.reveal-times .dm-side-time { opacity: .92; }
 
 .dm-reply-hint {
   position: absolute; left: -30px; top: 50%; transform: translateY(-50%) scale(.7);
@@ -830,48 +878,66 @@ body.kb-open .comment-dock { bottom: 0; }
 .dm-reply-hint svg { width: 14px; height: 14px; fill: currentColor; }
 .dm-row-msg.swiping-reply .dm-reply-hint { opacity: 1; transform: translateY(-50%) scale(1); }
 
+/* 2011 iOS 5 Glossy Aqua-Glass Speech Bubbles (Retrogram Caramel & Cream / Charcoal) */
 .dm-bubble {
-  max-width: 76%; padding: 9px 13px; border-radius: 18px; word-wrap: break-word;
-  font-size: 15px; line-height: 1.38; position: relative;
+  max-width: 76%; padding: 7px 14px 8px; border-radius: 17px; word-wrap: break-word;
+  font-size: 15px; line-height: 1.34; position: relative;
   transition: transform .16s cubic-bezier(.22, 1, .36, 1);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 1px rgba(0,0,0,.12), 0 1px 2px rgba(0,0,0,.22);
 }
+.dm-bubble::before {
+  content: ""; position: absolute; top: 1px; left: 8px; right: 8px; height: 48%; max-height: 22px;
+  border-radius: 14px 14px 10px 10px / 12px 12px 5px 5px;
+  pointer-events: none; z-index: 0;
+}
+.dm-bubble > * { position: relative; z-index: 1; }
 .dm-bubble.them {
-  background: var(--dm-them-bg); border: 1px solid var(--dm-them-border);
-  color: var(--text);
+  background: var(--im-them-bg);
+  border: 1px solid var(--im-them-border);
+  color: var(--im-them-txt);
+  text-shadow: var(--im-them-txt-sh);
 }
+.dm-bubble.them::before { background: var(--im-them-shine); }
 .dm-bubble.me {
-  color: var(--dm-me-text);
-  background: linear-gradient(var(--dm-me-hi), var(--dm-me-lo));
-  border: 1px solid rgba(0,0,0,.18);
-  text-shadow: 0 -1px 0 rgba(40,20,10,.28);
+  background: var(--im-me-bg);
+  border: 1px solid var(--im-me-border);
+  color: var(--im-me-txt);
+  text-shadow: var(--im-me-txt-sh);
 }
-/* Cluster corner shaping (iMessage / Instagram Direct style) */
-.dm-bubble.them.c-first { border-bottom-left-radius: 6px; }
-.dm-bubble.them.c-mid   { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
-.dm-bubble.them.c-last  { border-top-left-radius: 6px; }
-.dm-bubble.me.c-first   { border-bottom-right-radius: 6px; }
-.dm-bubble.me.c-mid     { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
-.dm-bubble.me.c-last    { border-top-right-radius: 6px; }
+.dm-bubble.me::before { background: var(--im-me-shine); }
 
-/* Full-bleed media-only bubbles (shared post or photo without outer padding box!) */
+/* True curved 2011 iMessage speech-bubble tails (seamless over corner border) */
+.dm-tail {
+  position: absolute; bottom: -1px; width: 15px; height: 14px; pointer-events: none;
+  z-index: 2; overflow: visible;
+}
+.dm-bubble.me .dm-tail { right: -7px; }
+.dm-bubble.them .dm-tail { left: -7px; transform: scaleX(-1); }
+.dm-bubble.me .dm-tail .tail-fill { fill: var(--im-me-tail); }
+.dm-bubble.me .dm-tail .tail-stroke { stroke: var(--im-me-border); }
+.dm-bubble.them .dm-tail .tail-fill { fill: var(--im-them-tail); }
+.dm-bubble.them .dm-tail .tail-stroke { stroke: var(--im-them-border); }
+
+/* Full-bleed media-only bubbles */
 .dm-bubble.media-only {
   padding: 0; background: transparent !important; border: 0 !important;
-  text-shadow: none; overflow: visible;
+  box-shadow: none !important; text-shadow: none; overflow: visible;
 }
+.dm-bubble.media-only::before { display: none; }
 .dm-bubble img.dm-photo {
   width: 220px; max-width: 100%; border-radius: 14px; display: block;
-  box-shadow: 0 2px 10px rgba(0,0,0,.2);
+  box-shadow: 0 2px 8px rgba(0,0,0,.25);
 }
 .dm-bubble:not(.media-only) img.dm-photo { margin-bottom: 6px; border-radius: 10px; }
 .dm-shared {
-  display: block; background: var(--card); color: var(--text); border-radius: 14px; overflow: hidden;
+  display: block; background: var(--card); color: var(--text); border-radius: 13px; overflow: hidden;
   border: 1px solid var(--line); width: 215px; text-shadow: none;
-  box-shadow: 0 2px 10px rgba(0,0,0,.16);
+  box-shadow: 0 2px 8px rgba(0,0,0,.18);
 }
 .dm-bubble:not(.media-only) .dm-shared { margin-bottom: 7px; border-radius: 11px; width: 100%; min-width: 204px; }
 .dm-shared img { width: 100%; aspect-ratio: 1; object-fit: cover; }
 .dm-shared span { display: block; padding: 7px 10px; font-size: 12px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dm-seen { align-self: flex-end; font-size: 11px; font-weight: 500; color: var(--muted); margin: -2px 6px 2px; }
+.dm-seen { align-self: flex-end; font-size: 11px; font-weight: 600; color: var(--muted); margin: -3px 8px 2px; text-shadow: var(--emboss); }
 
 /* Top-bar peer pill in 1-on-1 Direct chat */
 .top-peer {
@@ -881,24 +947,46 @@ body.kb-open .comment-dock { bottom: 0; }
 }
 .top-peer .avatar { width: 26px; height: 26px; border: 1.5px solid rgba(255,250,243,.65); box-shadow: 0 1px 3px rgba(0,0,0,.3); }
 .top-peer span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 2011 iOS 5 Glossy Recessed Compose Bar */
 .dm-compose {
   flex: none;
   display: flex; align-items: center; gap: 8px;
-  padding: 8px 10px calc(8px + var(--kb-safe-bottom, var(--safe-bottom)));
-  background: linear-gradient(var(--band-hi), var(--band-lo)); border-top: 1px solid var(--band-border);
+  padding: 7px 10px calc(7px + var(--kb-safe-bottom, var(--safe-bottom)));
+  background: var(--im-bar-bg);
+  border-top: 1px solid var(--im-bar-edge);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.45);
 }
+[data-theme="dark"] .dm-compose { box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
 .dm-compose input[type="text"] {
-  flex: 1; min-width: 0; border: 1px solid var(--input-border); border-radius: 20px;
-  padding: 8px 14px; font: inherit; font-size: 16px; line-height: 1.3;
-  background: var(--input-bg); color: var(--text);
-  box-shadow: inset 0 1px 2px rgba(0,0,0,.1);
+  flex: 1; min-width: 0; border: 1px solid var(--im-bar-edge); border-radius: 18px;
+  padding: 6px 14px; font: inherit; font-size: 16px; line-height: 1.3;
+  background: var(--im-inp-bg); color: var(--text);
+  box-shadow: var(--im-inp-sh);
 }
+.dm-compose .btn.primary {
+  border-radius: 16px; padding: 6px 14px; font-size: 13.5px;
+  position: relative; overflow: hidden;
+  background: linear-gradient(180deg, var(--cam-hi) 0%, var(--cam) 50%, var(--cam-lo) 100%);
+  border: 1px solid var(--cam-border); color: #fffaf3;
+  text-shadow: 0 -1px 0 rgba(40,18,6,.5);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.52), 0 1px 1px rgba(0,0,0,.22);
+}
+.dm-compose .btn.primary.dim { opacity: .48; }
 .dm-cam {
-  width: 36px; height: 36px; border-radius: 50%; flex: none;
+  width: 34px; height: 34px; border-radius: 50%; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid var(--btn-border); background: linear-gradient(var(--btn-hi), var(--btn-lo)); color: var(--btn-text);
+  border: 1px solid var(--btn-border);
+  background: linear-gradient(var(--btn-hi), var(--btn-lo)); color: var(--btn-text);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 1px rgba(0,0,0,.18);
 }
-.dm-cam svg { width: 18px; height: 18px; fill: currentColor; }
+.dm-cam svg { width: 17px; height: 17px; fill: currentColor; }
+.dm-locked-bar {
+  flex: none; padding: 12px 16px calc(12px + var(--safe-bottom));
+  text-align: center; font-size: 12.5px; font-weight: 600; color: var(--muted);
+  background: var(--im-bar-bg); border-top: 1px solid var(--im-bar-edge);
+  text-shadow: var(--emboss);
+}
 
 /* ---------- New post: Pro 2014 Photo & 15s Video Studio ---------- */
 .new-post {
@@ -1244,8 +1332,9 @@ body.kb-open .comment-dock { bottom: 0; }
 @keyframes rxPop { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 .dm-typing-row { display: flex; align-items: flex-end; gap: 7px; margin-top: 2px; }
 .dm-typing-dots {
-  display: inline-flex; align-items: center; gap: 4px; padding: 11px 14px; border-radius: 18px;
-  background: var(--dm-them-bg); border: 1px solid var(--dm-them-border);
+  display: inline-flex; align-items: center; gap: 4px; padding: 10px 14px; border-radius: 17px;
+  background: var(--im-them-bg); border: 1px solid var(--im-them-border);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 2px rgba(0,0,0,.2);
 }
 .dm-typing-dots i {
   width: 7px; height: 7px; border-radius: 50%; background: var(--muted);

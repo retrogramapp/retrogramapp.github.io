@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=14';
-import { APP_NAME, TAGLINE } from './config.js?v=14';
+import { api, DEMO } from './api.js?v=15';
+import { APP_NAME, TAGLINE } from './config.js?v=15';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=14';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=14';
+} from './filters.js?v=15';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=15';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -564,38 +564,34 @@ function openReportModal(targetType, targetId, label = '') {
 async function openShareDirectModal(post) {
   const card = openModalCard(`
     <h3>Send via Direct</h3>
-    <div class="search" style="margin:0 -16px"><input id="dm-find" type="search" placeholder="Search people…" autocomplete="off"></div>
+    <p class="modal-sub">You can send posts to your mutuals (people who follow you back).</p>
+    <div class="search" style="margin:0 -16px"><input id="dm-find" type="search" placeholder="Search mutuals…" autocomplete="off"></div>
     <div class="modal-list" id="dm-pick-list">${spinner()}</div>
     <input id="dm-note" type="text" maxlength="300" placeholder="Add a message (optional)…" style="width:100%;padding:8px 10px;border:1px solid var(--input-border);border-radius:6px;background:var(--input-bg);color:var(--text);margin-top:8px">
     <div style="margin-top:10px"><button class="btn wide" id="dm-cancel">Cancel</button></div>`);
   $('#dm-cancel', card).addEventListener('click', closeModal);
 
   const listEl = $('#dm-pick-list', card);
-  const me = api.currentUser();
+  let allMutuals = [];
   const renderList = users => {
-    const filtered = users.filter(u => u.id !== me.id);
-    listEl.innerHTML = filtered.length
-      ? filtered.map(u => `<button type="button" class="user-row" style="width:100%;background:none;border:0;text-align:left" data-uid="${esc(u.id)}">
-          ${avatar(u, 36)}<span style="flex:1;min-width:0"><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span>
+    listEl.innerHTML = users.length
+      ? users.map(u => `<button type="button" class="user-row" style="width:100%;background:none;border:0;text-align:left" data-uid="${esc(u.id)}">
+          ${avatar(u, 36)}<span style="flex:1;min-width:0"><b class="uname-wrap">${esc(u.username)}${vbadge(u)}</b><small>${esc(u.full_name || '')}</small></span>
           <span class="btn sm primary">Send</span></button>`).join('')
-      : '<div class="empty small"><p>No people found.</p></div>';
+      : '<div class="empty small"><p>No mutuals found yet. Follow each other to Direct message!</p></div>';
+    hydrateCachedImages(listEl);
   };
 
   try {
-    const [following, suggested] = await Promise.all([api.getFollowing(me.id), api.getSuggestedUsers(10)]);
-    const seen = new Set();
-    const combined = [...following, ...suggested].filter(u => !seen.has(u.id) && seen.add(u.id));
-    renderList(combined);
+    allMutuals = await api.getMutuals();
+    renderList(allMutuals);
   } catch { renderList([]); }
 
-  let timer;
   $('#dm-find', card).addEventListener('input', e => {
-    clearTimeout(timer);
-    const q = e.target.value.trim();
-    timer = setTimeout(async () => {
-      if (!q) return;
-      renderList(await api.searchUsers(q));
-    }, 200);
+    const q = e.target.value.trim().toLowerCase();
+    renderList(!q ? allMutuals : allMutuals.filter(u =>
+      u.username.toLowerCase().includes(q) || (u.full_name || '').toLowerCase().includes(q)
+    ));
   });
 
   listEl.addEventListener('click', async e => {
@@ -707,32 +703,44 @@ function openEditPostModal(post, articleEl) {
   });
 }
 
-function openPickUserModal(title, onPick) {
+function openPickUserModal(title, onPick, { mutualsOnly = false } = {}) {
   const card = openModalCard(`
     <h3>${esc(title)}</h3>
-    <div class="search" style="margin:0 -16px"><input id="pu-find" type="search" placeholder="Search by username or name…" autocomplete="off"></div>
+    ${mutualsOnly ? '<p class="modal-sub">Only mutuals (people who follow you back) can be messaged.</p>' : ''}
+    <div class="search" style="margin:0 -16px"><input id="pu-find" type="search" placeholder="${mutualsOnly ? 'Search mutuals…' : 'Search by username or name…'}" autocomplete="off"></div>
     <div class="modal-list" id="pu-list">${spinner()}</div>
     <div style="margin-top:10px"><button class="btn wide" id="pu-cancel">Cancel</button></div>`);
   $('#pu-cancel', card).addEventListener('click', closeModal);
   const listEl = $('#pu-list', card);
   const me = api.currentUser();
+  let allMutuals = [];
   let currentUsers = [];
   const draw = users => {
     currentUsers = users.filter(u => u.id !== me.id);
     listEl.innerHTML = currentUsers.length
       ? currentUsers.map((u, i) => `<button type="button" class="user-row" style="width:100%;background:none;border:0;text-align:left" data-i="${i}">
-          ${avatar(u, 36)}<span><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span></button>`).join('')
-      : '<div class="empty small"><p>No matches.</p></div>';
+          ${avatar(u, 36)}<span><b class="uname-wrap">${esc(u.username)}${vbadge(u)}</b><small>${esc(u.full_name || '')}</small></span></button>`).join('')
+      : `<div class="empty small"><p>${mutualsOnly ? 'No mutuals found yet. Follow each other to message!' : 'No matches.'}</p></div>`;
+    hydrateCachedImages(listEl);
   };
-  Promise.all([api.getFollowing(me.id), api.getSuggestedUsers(10)]).then(([f, s]) => {
-    const seen = new Set();
-    draw([...f, ...s].filter(u => !seen.has(u.id) && seen.add(u.id)));
-  }).catch(() => draw([]));
+  if (mutualsOnly) {
+    api.getMutuals().then(m => { allMutuals = m; draw(m); }).catch(() => draw([]));
+  } else {
+    Promise.all([api.getFollowing(me.id), api.getSuggestedUsers(10)]).then(([f, s]) => {
+      const seen = new Set();
+      draw([...f, ...s].filter(u => !seen.has(u.id) && seen.add(u.id)));
+    }).catch(() => draw([]));
+  }
 
   let t;
   $('#pu-find', card).addEventListener('input', e => {
-    clearTimeout(t);
     const q = e.target.value.trim();
+    if (mutualsOnly) {
+      const ql = q.toLowerCase();
+      draw(!ql ? allMutuals : allMutuals.filter(u => u.username.toLowerCase().includes(ql) || (u.full_name || '').toLowerCase().includes(ql)));
+      return;
+    }
+    clearTimeout(t);
     t = setTimeout(async () => { if (q) draw(await api.searchUsers(q)); }, 200);
   });
   listEl.addEventListener('click', e => {
@@ -1576,9 +1584,10 @@ function openCreateGroupModal() {
   const selected = new Set();
   const card = openModalCard(`
     <h3>New Group Chat</h3>
+    <p class="modal-sub">Add your mutuals (people who follow you back).</p>
     <form class="form" id="grp-form">
       <label>Group Name<input id="grp-name" type="text" maxlength="50" required placeholder="e.g. Weekend Crew"></label>
-      <div class="search" style="margin:0 -16px"><input id="grp-find" type="search" placeholder="Add people…" autocomplete="off"></div>
+      <div class="search" style="margin:0 -16px"><input id="grp-find" type="search" placeholder="Search mutuals…" autocomplete="off"></div>
       <div class="modal-list" id="grp-list">${spinner()}</div>
       <div class="row" style="padding:0">
         <button type="button" class="btn" id="grp-cancel">Cancel</button>
@@ -1587,26 +1596,24 @@ function openCreateGroupModal() {
     </form>`);
   $('#grp-cancel', card).addEventListener('click', closeModal);
   const listEl = $('#grp-list', card);
-  const me = api.currentUser();
+  let allMutuals = [];
   let users = [];
   const draw = list => {
-    users = list.filter(u => u.id !== me.id);
+    users = list;
     listEl.innerHTML = users.length ? users.map(u => `
       <button type="button" class="user-row" style="width:100%;background:none;border:0;text-align:left" data-guid="${esc(u.id)}">
-        ${avatar(u, 34)}<span style="flex:1;min-width:0"><b>${esc(u.username)}</b><small>${esc(u.full_name || '')}</small></span>
+        ${avatar(u, 34)}<span style="flex:1;min-width:0"><b class="uname-wrap">${esc(u.username)}${vbadge(u)}</b><small>${esc(u.full_name || '')}</small></span>
         <span class="btn sm ${selected.has(u.id) ? 'green' : ''}">${selected.has(u.id) ? '✓ Added' : '+ Add'}</span>
-      </button>`).join('') : '<div class="empty small"><p>No people found.</p></div>';
+      </button>`).join('') : '<div class="empty small"><p>No mutuals found yet. Follow each other to start a group chat!</p></div>';
+    hydrateCachedImages(listEl);
   };
-  Promise.all([api.getFollowing(me.id), api.getSuggestedUsers(12)]).then(([f, s]) => {
-    const seen = new Set();
-    draw([...f, ...s].filter(u => !seen.has(u.id) && seen.add(u.id)));
-  }).catch(() => draw([]));
+  api.getMutuals().then(m => { allMutuals = m; draw(m); }).catch(() => draw([]));
 
-  let tmr = 0;
   $('#grp-find', card).addEventListener('input', e => {
-    clearTimeout(tmr);
-    const q = e.target.value.trim();
-    tmr = setTimeout(async () => { if (q) draw(await api.searchUsers(q)); }, 220);
+    const q = e.target.value.trim().toLowerCase();
+    draw(!q ? allMutuals : allMutuals.filter(u =>
+      u.username.toLowerCase().includes(q) || (u.full_name || '').toLowerCase().includes(q)
+    ));
   });
   listEl.addEventListener('click', e => {
     const row = e.target.closest('[data-guid]');
@@ -2575,7 +2582,7 @@ async function viewProfile(t, username) {
   } else {
     setTopAction('•••', () => {
       const sheetItems = [];
-      if (prof.can_view_posts) {
+      if (prof.is_mutual) {
         sheetItems.push({ label: 'Send Direct Message', onClick: () => go(`/direct/${prof.id}`) });
       }
       sheetItems.push(
@@ -2621,7 +2628,7 @@ async function viewProfile(t, username) {
        </div>`
     : prof.is_blocked
       ? `<div class="profile-btns"><button id="unblock-btn" class="btn">Unblock</button></div>`
-      : prof.can_view_posts
+      : prof.is_mutual
         ? `<div class="profile-btns">
              <button id="follow-btn" class="btn ${followCls}">${followLabel}</button>
              <a class="btn" href="#/direct/${esc(prof.id)}">Message</a>
@@ -2885,7 +2892,7 @@ async function viewFollowRequests(t) {
 async function viewDirectInbox(t) {
   setTopAction('+ New', () => {
     openSheet('Retrogram Direct', [
-      { label: 'New Direct Message', onClick: () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`)) },
+      { label: 'New Direct Message', onClick: () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`), { mutualsOnly: true }) },
       { label: 'New Group Chat', onClick: openCreateGroupModal },
     ]);
   });
@@ -2963,7 +2970,7 @@ async function viewDirectInbox(t) {
       const b = e.target.closest('[data-note-uid]');
       if (b) go(`/direct/${b.dataset.noteUid}`);
     });
-    $('#start-dm')?.addEventListener('click', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`)));
+    $('#start-dm')?.addEventListener('click', () => openPickUserModal('New Direct Message', u => go(`/direct/${u.id}`), { mutualsOnly: true }));
     $('#start-grp')?.addEventListener('click', openCreateGroupModal);
   };
 
@@ -2975,16 +2982,21 @@ async function viewDirectInbox(t) {
   setCleanup(() => { unsub(); clearInterval(iv); });
 }
 
-// Shared modern iOS-style chat renderer (centered time dividers, message clustering,
-// mini avatars, full-bleed media cards, right-edge swipe timestamps & animated typing dots)
-function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, showSeen = false, typing = false, newestId = null } = {}) {
+const DM_TAIL_SVG = '<svg class="dm-tail" viewBox="0 0 15 14" aria-hidden="true"><path class="tail-fill" d="M0 3.2 L6.6 3.2 C6.8 8.2 9.2 11.4 14.2 12.6 C8.4 13.4 4.2 12.6 0 10.8 Z"/><path class="tail-stroke" d="M6.8 4.4 C7.1 8.6 9.4 11.5 14.2 12.6 C8.6 13.4 4.5 12.6 0.8 11.2" fill="none" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+
+// Shared 2011 iMessage-inspired Retrogram chat renderer (glossy pill bubbles with curved tails,
+// embossed channel header & date dividers, mini avatars, right-edge swipe timestamps & typing dots)
+function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, isMutual = true, showSeen = false, typing = false, newestId = null } = {}) {
   if (!list.length) {
-    return `<div class="empty small"><p>Say hi${peer ? ` to <b>@${esc(peer.username)}</b>` : ''}!</p></div>`;
+    return `<div class="dm-channel-hdr">${isGroup ? 'Group Message' : 'Retrogram Direct'}</div>
+      <div class="empty small"><p>${!isGroup && !isMutual && peer
+        ? `Follow each other to message <b>@${esc(peer.username)}</b>.`
+        : `Say hi${peer ? ` to <b>@${esc(peer.username)}</b>` : ''}!`}</p></div>`;
   }
   const byId = new Map(list.map(m => [m.id, m]));
   const DIVIDER_GAP = 15 * 60 * 1000;
   const CLUSTER_GAP = 4 * 60 * 1000;
-  const parts = [];
+  const parts = [`<div class="dm-channel-hdr">${isGroup ? 'Group Message' : 'Retrogram Direct'}</div>`];
 
   for (let i = 0; i < list.length; i++) {
     const m = list[i];
@@ -3001,7 +3013,6 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, showS
 
     const samePrev = !showDivider && prev && prev.sender_id === m.sender_id && (tCur - tPrev) <= CLUSTER_GAP;
     const sameNext = next && next.sender_id === m.sender_id && (tNext - tCur) <= CLUSTER_GAP && (tNext - tCur) <= DIVIDER_GAP;
-    const clusterCls = samePrev && sameNext ? 'c-mid' : !samePrev && sameNext ? 'c-first' : samePrev && !sameNext ? 'c-last' : '';
 
     const mine = m.sender_id === meId;
     const senderObj = isGroup ? m.sender : peer;
@@ -3019,6 +3030,7 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, showS
     const mediaOnly = !m.body && !quoted && !senderLbl && (!!m.image_url || !!m.shared_post);
     const rx = m.reaction || (m.liked_by_recipient ? '❤️' : '');
     const heart = rx ? `<span class="dm-heart">${esc(rx === '♥' ? '❤️' : rx)}</span>` : '';
+    const tailHtml = !mediaOnly ? DM_TAIL_SVG : '';
 
     const avHtml = !mine
       ? `<div class="dm-mini-av ${sameNext ? 'ghost' : ''}">${!sameNext && senderObj ? `<a href="#/u/${esc(senderObj.username)}">${avatar(senderObj, 24)}</a>` : ''}</div>`
@@ -3028,9 +3040,10 @@ function buildChatMessagesHtml(list, { meId, peer = null, isGroup = false, showS
       <div class="dm-row-msg ${mine ? 'me' : 'them'} ${samePrev ? 'grouped' : ''} ${rx ? 'has-rx' : ''} ${m.id === newestId ? 'pop-in' : ''}" data-rmid="${esc(m.id)}">
         <span class="dm-reply-hint" aria-hidden="true">${ICON.reply}</span>
         ${avHtml}
-        <div class="dm-bubble ${mine ? 'me' : 'them'} ${clusterCls} ${mediaOnly ? 'media-only' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
+        <div class="dm-bubble ${mine ? 'me' : 'them'} ${mediaOnly ? 'media-only' : ''}" data-mid="${esc(m.id)}" data-mine="${mine ? '1' : '0'}">
           ${senderLbl}${quoteHtml}${shared}${photo}
           ${m.body ? `<div class="dm-txt">${esc(m.body)}</div>` : ''}
+          ${tailHtml}
           ${heart}
         </div>
         <span class="dm-side-time">${esc(formatClockTime(m.created_at))}</span>
@@ -3120,7 +3133,7 @@ async function viewDirectThread(t, otherUserId) {
   paint(t, spinner());
   const data = await api.getDirectThread(otherUserId);
   if (t !== current) return;
-  const { peer } = data;
+  const { peer, isMutual = true } = data;
   let messages = data.messages;
   if (!peer) {
     document.body.classList.remove('dm-screen');
@@ -3135,7 +3148,7 @@ async function viewDirectThread(t, otherUserId) {
   let replyTo = null;
   let peerTyping = false;
   const renderAllMsgs = (list, newestId = null) =>
-    buildChatMessagesHtml(list, { meId: me.id, peer, isGroup: false, showSeen: true, typing: peerTyping, newestId });
+    buildChatMessagesHtml(list, { meId: me.id, peer, isGroup: false, isMutual, showSeen: true, typing: peerTyping, newestId });
 
   if (!paint(t, `
     <div class="dm-thread" id="dm-thread">
@@ -3144,18 +3157,21 @@ async function viewDirectThread(t, otherUserId) {
         <span id="dm-reply-txt"></span>
         <button type="button" class="link-btn" id="dm-reply-x" style="font-size:15px">×</button>
       </div>
-      <form class="dm-compose" id="dm-form">
-        <label class="dm-cam" aria-label="Send photo">${ICON.camera}<input type="file" id="dm-photo" accept="image/*" hidden></label>
-        <input type="text" id="dm-input" maxlength="1000" placeholder="Message…" autocomplete="off"
-               enterkeyhint="send" autocapitalize="sentences" autocorrect="on" spellcheck="true">
-        <button class="btn sm primary dim" id="dm-send" type="submit">Send</button>
-      </form>
+      ${isMutual ? `
+        <form class="dm-compose" id="dm-form">
+          <label class="dm-cam" aria-label="Send photo">${ICON.camera}<input type="file" id="dm-photo" accept="image/*" hidden></label>
+          <input type="text" id="dm-input" maxlength="1000" placeholder="Direct Message" autocomplete="off"
+                 enterkeyhint="send" autocapitalize="sentences" autocorrect="on" spellcheck="true">
+          <button class="btn sm primary dim" id="dm-send" type="submit">Send</button>
+        </form>` : `
+        <div class="dm-locked-bar">Follow each other (mutuals) to send Direct messages.</div>`}
     </div>`)) return;
 
   const msgsEl = $('#dm-msgs');
   const inp = $('#dm-input');
   const sendBtn = $('#dm-send');
   const setReply = msg => {
+    if (!isMutual || !inp) return;
     replyTo = msg || null;
     const bar = $('#dm-reply-bar');
     if (!bar) return;
@@ -3191,7 +3207,7 @@ async function viewDirectThread(t, otherUserId) {
   window.visualViewport?.addEventListener('scroll', syncViewport);
 
   // Prevent Send button tap from blurring the input and bouncing the iPhone keyboard closed!
-  sendBtn.addEventListener('pointerdown', e => {
+  sendBtn?.addEventListener('pointerdown', e => {
     if (document.activeElement === inp) e.preventDefault();
   });
 
@@ -3237,8 +3253,8 @@ async function viewDirectThread(t, otherUserId) {
       msgsEl.innerHTML = renderAllMsgs(messages);
     }, 3200);
   });
-  const syncSendDim = () => sendBtn.classList.toggle('dim', !inp.value.trim());
-  inp.addEventListener('input', () => {
+  const syncSendDim = () => sendBtn?.classList.toggle('dim', !inp?.value.trim());
+  inp?.addEventListener('input', () => {
     syncSendDim();
     if (inp.value.trim()) typingHub.sendTyping();
   });
@@ -3338,7 +3354,7 @@ async function viewDirectThread(t, otherUserId) {
   });
 
   let sending = false;
-  $('#dm-form').addEventListener('submit', async e => {
+  $('#dm-form')?.addEventListener('submit', async e => {
     e.preventDefault();
     if (sending) return;
     const body = inp.value.trim();
@@ -3362,7 +3378,7 @@ async function viewDirectThread(t, otherUserId) {
     inp.focus({ preventScroll: true });
   });
 
-  $('#dm-photo').addEventListener('change', e => {
+  $('#dm-photo')?.addEventListener('change', e => {
     const f = e.target.files[0];
     e.target.value = '';
     if (!f) return;
