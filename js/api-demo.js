@@ -423,7 +423,7 @@ export const api = {
     return canViewUser(p.user_id) ? decorate(p) : null;
   },
 
-  async createPost({ blob, mediaBlobs = null, videoFile = null, durationSec = null, caption = '', filter = 'normal', location = '', tags = [], music = null }) {
+  async createPost({ blob, thumbBlob = null, mediaBlobs = null, videoFile = null, durationSec = null, caption = '', filter = 'normal', location = '', tags = [], music = null }) {
     requireMe();
     let image_url, media_items = [];
     if (mediaBlobs && mediaBlobs.length > 1) {
@@ -433,8 +433,9 @@ export const api = {
     } else {
       image_url = await shrink(blob, 640);
     }
+    const thumb_url = thumbBlob ? await shrink(thumbBlob, 320) : null;
     const p = {
-      id: uid(), user_id: me.id, image_url, media_items, music: music || null,
+      id: uid(), user_id: me.id, image_url, thumb_url, media_items, music: music || null,
       caption: caption || null, filter, location: location || null,
       media_type: videoFile ? 'video' : 'image', video_url: videoFile ? URL.createObjectURL(videoFile) : null,
       duration_sec: durationSec || null, is_pinned: false, is_archived: false, comments_disabled: false,

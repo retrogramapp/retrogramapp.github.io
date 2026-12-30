@@ -4,7 +4,7 @@
 
 // The app's name. Change it here and it updates everywhere.
 export const APP_NAME = 'Retrogram';
-export const APP_VERSION = 'v26';
+export const APP_VERSION = 'v27';
 export const TAGLINE = '';
 export const VAPID_PUBLIC_KEY = 'BKY1Hv51SIwDSplpjAzIW9DH2WHcKFiz7_m08tkyznTQ5qKw9iOXEqKEzlj1MWvQWgLOQ9CLVmzCiG2Au0GH240';
 

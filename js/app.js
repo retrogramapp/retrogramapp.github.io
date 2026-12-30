@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=26';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=26';
+import { api, DEMO } from './api.js?v=27';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=27';
 import {
-  FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
-  filterToCss, renderVideoPoster,
-} from './filters.js?v=26';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=26';
+  FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, compressCanvas,
+  makeThumbCanvas, compressVideo, cropRect, filterToCss, renderVideoPoster,
+} from './filters.js?v=27';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=27';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -649,7 +649,7 @@ async function openAvatarCropper(file, onConfirm) {
   $('#av-cancel', card).addEventListener('click', closeModal);
   $('#av-use', card).addEventListener('click', async () => {
     const out = renderSquare(src, 320, 'normal', crop);
-    const blob = await canvasToBlob(out, 0.82);
+    const blob = await compressCanvas(out, { maxBytes: 35 * 1024, initialQuality: 0.84 });
     const previewUrl = out.toDataURL('image/jpeg', 0.85);
     closeModal();
     haptic('success');
@@ -688,7 +688,7 @@ async function openDmPhotoPreview(file, peerName, onSend) {
   $('#dmp-cancel', card).addEventListener('click', closeModal);
   $('#dmp-send', card).addEventListener('click', async e => {
     const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Sending…';
-    const blob = await canvasToBlob(renderSquare(src, 800, 'normal', crop), 0.82);
+    const blob = await compressCanvas(renderSquare(src, 800, 'normal', crop), { maxBytes: 110 * 1024, initialQuality: 0.84 });
     const caption = $('#dmp-cap', card).value.trim();
     closeModal();
     onSend(blob, caption);
@@ -1440,7 +1440,7 @@ function openCreateStoryModal(onCreated) {
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = 'Sharing…';
     try {
-      const blob = await canvasToBlob(renderSquare(src, 960, filter, crop), 0.82);
+      const blob = await compressCanvas(renderSquare(src, 960, filter, crop), { maxBytes: 140 * 1024, initialQuality: 0.84 });
       await api.createStory({
         blob,
         caption: $('#st-cap', card).value.trim(),
@@ -3108,7 +3108,7 @@ $view.addEventListener('click', async e => {
 // ---------------------------------------------------------------
 const grid = posts => `<div class="grid">${posts.map((p, idx) =>
   `<a href="#/p/${esc(p.id)}">
-    <img ${csrcAttr(p.image_url)} alt="" decoding="async" ${idx >= 9 ? 'loading="lazy"' : ''}>
+    <img ${csrcAttr(p.thumb_url || p.image_url)} alt="" decoding="async" ${idx >= 9 ? 'loading="lazy"' : ''}>
     ${p.is_pinned ? `<span class="grid-pin" title="Pinned">${ICON.pinPost}</span>` : ''}
     ${p.media_type === 'video'
       ? `<span class="grid-vid">${ICON.play}</span>`
@@ -3719,7 +3719,7 @@ async function viewProfile(ctx, username) {
         content.innerHTML = posts.length ? grid(posts)
           : `<div class="empty small">${mine ? `<p>Share your first photo or 15s video.</p><p><a class="btn primary" href="#/new">Share now</a></p>` : '<p>No posts yet.</p>'}</div>`;
         hydrateCachedImages(content);
-        prefetchUrls(posts.slice(0, 12).map(p => p.image_url).filter(Boolean));
+        prefetchUrls(posts.slice(0, 12).map(p => p.thumb_url || p.image_url).filter(Boolean));
       } else if (tab === 'feed') {
         const posts = await api.getUserPosts(prof.id, { full: true, limit: 30 });
         if (activeTab !== tab || !ctx.isAlive()) return;
@@ -3826,7 +3826,7 @@ async function viewActivity(ctx) {
         : i.type === 'tag' ? `${who} tagged you in a photo.`
         : `${who} started following you.`;
       const right = i.post
-        ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.image_url)} decoding="async" alt=""></a>`
+        ? `<a href="#/p/${esc(i.post.id)}"><img class="thumb" ${csrcAttr(i.post.thumb_url || i.post.image_url)} decoding="async" alt=""></a>`
         : i.type === 'follow'
           ? followBackBtn(i.user.id, i.is_following, i.is_requested)
           : '';
@@ -4680,7 +4680,7 @@ async function viewExplore(ctx) {
     api.searchHashtags('').catch(() => []),
   ]);
   if (!ctx.isAlive()) return;
-  prefetchUrls(posts.slice(0, 12).map(p => p.image_url).filter(Boolean));
+  prefetchUrls(posts.slice(0, 12).map(p => p.thumb_url || p.image_url).filter(Boolean));
   let searchMode = 'people';
   let hasMore = posts.length === PAGE;
 
@@ -5419,32 +5419,53 @@ async function viewNew(t) {
 
   $('#share').addEventListener('click', async e => {
     const btn = e.currentTarget;
-    btn.disabled = true; btn.textContent = 'Sharing…';
+    btn.disabled = true; btn.textContent = 'Optimizing…';
     $('#upload-bar').hidden = false;
     try {
-      let blob = null, mediaBlobs = null;
+      let blob = null, thumbBlob = null, mediaBlobs = null, finalVideo = null;
       if (mediaKind === 'video') {
         vidPreview.pause();
         const poster = renderVideoPoster(vidPreview, 720, filter);
-        blob = await canvasToBlob(poster, 0.88);
+        [blob, thumbBlob] = await Promise.all([
+          compressCanvas(poster, { maxBytes: 100 * 1024, initialQuality: 0.84 }),
+          compressCanvas(makeThumbCanvas(poster, 320), { maxBytes: 28 * 1024, initialQuality: 0.80 }),
+        ]);
+        btn.textContent = 'Compressing video…';
+        finalVideo = await compressVideo(videoFile, {
+          maxSize: 720,
+          maxDuration: 15,
+          maxBytes: 3.5 * 1024 * 1024,
+          videoBitsPerSecond: 1_800_000,
+          onProgress: pct => { btn.textContent = `Compressing… ${Math.round(pct * 100)}%`; },
+        });
+        btn.textContent = 'Uploading…';
       } else {
         saveCurrentSlide();
         if (slides.length > 1) {
           mediaBlobs = [];
-          for (const sl of slides) {
-            const b = await canvasToBlob(renderSquare(sl.source, 960, sl.filter, sl.crop, sl.edits), 0.82);
+          for (let idx = 0; idx < slides.length; idx++) {
+            const sl = slides[idx];
+            const cv = renderSquare(sl.source, 960, sl.filter, sl.crop, sl.edits);
+            const b = await compressCanvas(cv, { maxBytes: 150 * 1024, initialQuality: 0.84 });
+            if (idx === 0) thumbBlob = await compressCanvas(makeThumbCanvas(cv, 320), { maxBytes: 28 * 1024, initialQuality: 0.80 });
             mediaBlobs.push({ blob: b, filter: sl.filter });
           }
           blob = mediaBlobs[0].blob;
         } else {
-          blob = await canvasToBlob(renderSquare(source, 960, filter, crop, edits), 0.82);
+          const cv = renderSquare(source, 960, filter, crop, edits);
+          [blob, thumbBlob] = await Promise.all([
+            compressCanvas(cv, { maxBytes: 150 * 1024, initialQuality: 0.84 }),
+            compressCanvas(makeThumbCanvas(cv, 320), { maxBytes: 28 * 1024, initialQuality: 0.80 }),
+          ]);
         }
+        btn.textContent = 'Sharing…';
       }
       const locVal = $('#location').value.trim();
       const id = await api.createPost({
         blob,
+        thumbBlob,
         mediaBlobs,
-        videoFile: mediaKind === 'video' ? videoFile : null,
+        videoFile: mediaKind === 'video' ? finalVideo : null,
         durationSec: mediaKind === 'video' ? videoDuration : null,
         caption: $('#caption').value.trim(),
         location: locVal,

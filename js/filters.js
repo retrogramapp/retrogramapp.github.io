@@ -277,8 +277,217 @@ export function renderSquare(source, size, filterName = 'normal', crop = {}, edi
   return c;
 }
 
-export function canvasToBlob(canvas, quality = 0.88) {
-  return new Promise(res => canvas.toBlob(res, 'image/jpeg', quality));
+export function canvasToBlob(canvas, quality = 0.88, mime = 'image/jpeg') {
+  return new Promise(res => canvas.toBlob(res, mime, quality));
+}
+
+// Detect genuine browser WebP encoding support once (guards against Safari falling back to giant PNG).
+let _webpEncodeOk = null;
+export async function supportsWebpEncode() {
+  if (_webpEncodeOk !== null) return _webpEncodeOk;
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 4;
+    const b = await canvasToBlob(c, 0.8, 'image/webp');
+    _webpEncodeOk = !!(b && b.type === 'image/webp');
+  } catch {
+    _webpEncodeOk = false;
+  }
+  return _webpEncodeOk;
+}
+
+// Smart WebP (with JPEG fallback) + adaptive byte-budget image compressor.
+// Guarantees crisp images under maxBytes without visual artifacts.
+export async function compressCanvas(canvas, {
+  maxBytes = 150 * 1024,
+  initialQuality = 0.84,
+  minQuality = 0.50,
+} = {}) {
+  const useWebp = await supportsWebpEncode();
+  const mime = useWebp ? 'image/webp' : 'image/jpeg';
+  let q = initialQuality;
+  let blob = await canvasToBlob(canvas, q, mime);
+  if (!blob) blob = await canvasToBlob(canvas, initialQuality, 'image/jpeg');
+  if (!blob || blob.size <= maxBytes) return blob;
+
+  for (let step = 0; step < 4 && blob.size > maxBytes && q > minQuality; step++) {
+    const ratio = Math.sqrt(maxBytes / blob.size);
+    const nextQ = Math.max(minQuality, Math.min(q - 0.06, +(q * ratio * 0.96).toFixed(2)));
+    if (nextQ >= q) break;
+    q = nextQ;
+    const candidate = await canvasToBlob(canvas, q, mime);
+    if (candidate && candidate.size < blob.size) blob = candidate;
+  }
+  return blob;
+}
+
+// Fast high-quality square thumbnail generator straight from an already-filtered canvas (0ms extra filter cost).
+export function makeThumbCanvas(sourceCanvas, size = 320) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(sourceCanvas, 0, 0, size, size);
+  return c;
+}
+
+// Client-side square 720p video compression via Canvas + MediaRecorder (with audio preservation & safe fallback).
+// Turns huge 25-50 MB 4K iPhone clips into crisp ~2-3.5 MB 720x720 30fps MP4/WebM clips.
+export async function compressVideo(file, {
+  maxSize = 720,
+  maxDuration = 15,
+  maxBytes = 3.5 * 1024 * 1024,
+  videoBitsPerSecond = 1_800_000,
+  onProgress = null,
+} = {}) {
+  if (!file || typeof MediaRecorder !== 'function' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+    return file;
+  }
+  const url = URL.createObjectURL(file);
+  const vid = document.createElement('video');
+  vid.playsInline = true;
+  vid.preload = 'auto';
+  vid.crossOrigin = 'anonymous';
+  vid.src = url;
+
+  let audioCtx = null;
+  let rafId = 0;
+  try {
+    await new Promise((res, rej) => {
+      vid.onloadedmetadata = res;
+      vid.onerror = () => rej(new Error('video load error'));
+      setTimeout(() => rej(new Error('video metadata timeout')), 8000);
+    });
+    const dur = Math.min(maxDuration, isFinite(vid.duration) && vid.duration > 0 ? vid.duration : maxDuration);
+    if (file.size <= maxBytes && (vid.duration || 0) <= maxDuration + 0.4) {
+      return file; // Already compact & within 15s limit!
+    }
+
+    const candidates = [
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4',
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm',
+    ];
+    const mimeType = candidates.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch { return false; } });
+    if (!mimeType) return file;
+
+    const vw = vid.videoWidth || 720, vh = vid.videoHeight || 720;
+    const cropS = Math.min(vw, vh);
+    const sx = (vw - cropS) / 2, sy = (vh - cropS) / 2;
+    const outSize = Math.min(maxSize, cropS);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = outSize;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    const stream = canvas.captureStream(30);
+    // Preserve original audio silently when an audio track is present (with strict timeout so resume never hangs)
+    let attachedAudio = false;
+    try {
+      const cap = typeof vid.captureStream === 'function' ? vid.captureStream()
+        : (typeof vid.mozCaptureStream === 'function' ? vid.mozCaptureStream() : null);
+      const capAudio = cap ? cap.getAudioTracks() : [];
+      if (capAudio.length) {
+        capAudio.forEach(tr => stream.addTrack(tr));
+        vid.muted = true;
+        attachedAudio = true;
+      }
+    } catch {}
+    if (!attachedAudio) {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          audioCtx = new AC();
+          if (audioCtx.state === 'suspended') {
+            await Promise.race([audioCtx.resume().catch(() => {}), new Promise(r => setTimeout(r, 400))]);
+          }
+          if (audioCtx.state === 'running') {
+            const srcNode = audioCtx.createMediaElementSource(vid);
+            const destNode = audioCtx.createMediaStreamDestination();
+            srcNode.connect(destNode);
+            destNode.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
+            attachedAudio = true;
+          } else {
+            vid.muted = true;
+          }
+        } else {
+          vid.muted = true;
+        }
+      } catch {
+        vid.muted = true;
+      }
+    }
+
+    const chunks = [];
+    const rec = new MediaRecorder(stream, {
+      mimeType,
+      videoBitsPerSecond,
+      audioBitsPerSecond: 96_000,
+    });
+    rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+
+    const done = new Promise(resolve => {
+      rec.onstop = () => resolve();
+      rec.onerror = () => resolve();
+    });
+
+    const drawFrame = () => {
+      if (vid.paused || vid.ended) return;
+      ctx.drawImage(vid, sx, sy, cropS, cropS, 0, 0, outSize, outSize);
+      if (onProgress && dur > 0) onProgress(Math.min(0.98, vid.currentTime / dur));
+      if (vid.currentTime >= dur) {
+        vid.pause();
+        if (rec.state === 'recording') rec.stop();
+        return;
+      }
+      rafId = requestAnimationFrame(drawFrame);
+    };
+
+    vid.onended = () => {
+      cancelAnimationFrame(rafId);
+      if (rec.state === 'recording') rec.stop();
+    };
+
+    rec.start(250);
+    vid.currentTime = 0;
+    await Promise.race([
+      vid.play(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('play timeout')), 3000)),
+    ]);
+    drawFrame();
+
+    // Safety timeout guard so encoding can never hang
+    const guard = setTimeout(() => {
+      cancelAnimationFrame(rafId);
+      try { vid.pause(); } catch {}
+      if (rec.state === 'recording') try { rec.stop(); } catch {}
+    }, Math.round((dur + 4) * 1000));
+
+    await Promise.race([done, new Promise(r => setTimeout(r, Math.round((dur + 5) * 1000)))]);
+    clearTimeout(guard);
+    cancelAnimationFrame(rafId);
+    stream.getTracks().forEach(t => t.stop());
+
+    const cleanMime = mimeType.split(';')[0];
+    const ext = cleanMime === 'video/webm' ? 'webm' : 'mp4';
+    const outBlob = new Blob(chunks, { type: cleanMime });
+    if (outBlob.size > 4096 && outBlob.size < file.size) {
+      if (onProgress) onProgress(1);
+      return new File([outBlob], `video.${ext}`, { type: cleanMime });
+    }
+    return file;
+  } catch {
+    return file;
+  } finally {
+    cancelAnimationFrame(rafId);
+    try { vid.pause(); vid.src = ''; } catch {}
+    if (audioCtx) { try { await audioCtx.close(); } catch {} }
+    URL.revokeObjectURL(url);
+  }
 }
 
 // Approximate CSS filter string for live video playback

@@ -1,8 +1,8 @@
 // Real backend: Supabase (accounts, posts, carousels, music, stories, highlights,
 // close friends, notes, Direct Messages, group chats, privacy & moderation).
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=26';
-import { primeCachedBlob } from './media-cache.js?v=26';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=27';
+import { primeCachedBlob } from './media-cache.js?v=27';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
 const BUCKET = 'photos';
@@ -10,7 +10,7 @@ let me = null;
 
 const USER_COLS = 'id, username, full_name, avatar_url, is_private, is_verified';
 const POST_SELECT =
-  `id, image_url, caption, filter, location, media_type, video_url, duration_sec, hashtags,
+  `id, image_url, thumb_url, caption, filter, location, media_type, video_url, duration_sec, hashtags,
    media_items, music, is_pinned, is_archived, comments_disabled, created_at, user_id,
    user:profiles!posts_user_id_fkey(${USER_COLS}), likes(count), comments(count),
    tags:post_tags(id, x, y, user:profiles!post_tags_tagged_user_id_fkey(${USER_COLS}))`;
@@ -71,6 +71,7 @@ async function decorate(rows) {
   return rows.map(r => ({
     id: r.id,
     image_url: r.image_url,
+    thumb_url: r.thumb_url || null,
     caption: r.caption,
     filter: r.filter,
     location: r.location || null,
@@ -97,11 +98,15 @@ async function decorate(rows) {
   }));
 }
 
+const imgMime = blob => (blob?.type === 'image/webp' ? 'image/webp' : 'image/jpeg');
+const imgExt = blob => (blob?.type === 'image/webp' ? 'webp' : 'jpg');
+
 async function uploadMedia(blob, name, contentType = 'image/jpeg') {
+  const cleanType = String(contentType || 'image/jpeg').split(';')[0].trim();
   const path = `${me.id}/${name}`;
-  chk(await sb.storage.from(BUCKET).upload(path, blob, { contentType, cacheControl: '31536000', upsert: false }));
+  chk(await sb.storage.from(BUCKET).upload(path, blob, { contentType: cleanType, cacheControl: '31536000', upsert: false }));
   const { data } = sb.storage.from(BUCKET).getPublicUrl(path);
-  if (contentType.startsWith('image/')) primeCachedBlob(data.publicUrl, blob);
+  if (cleanType.startsWith('image/')) primeCachedBlob(data.publicUrl, blob);
   return { path, url: data.publicUrl };
 }
 
@@ -277,7 +282,7 @@ export const api = {
     if (removeAvatar) {
       patch.avatar_url = null;
     } else if (avatarBlob) {
-      const { url } = await uploadMedia(avatarBlob, `avatar-${Date.now()}.jpg`, 'image/jpeg');
+      const { url } = await uploadMedia(avatarBlob, `avatar-${Date.now()}.${imgExt(avatarBlob)}`, imgMime(avatarBlob));
       patch.avatar_url = url;
     }
     me = chk(await sb.from('profiles').update(patch).eq('id', me.id).select().single());
@@ -444,7 +449,7 @@ export const api = {
 
   async getExplore({ before = null, limit = 24 } = {}) {
     const muted = await getMutedSet();
-    let q = sb.from('posts').select('id, image_url, media_type, media_items, is_pinned, user_id, created_at')
+    let q = sb.from('posts').select('id, image_url, thumb_url, media_type, media_items, is_pinned, user_id, created_at')
       .eq('is_archived', false).order('created_at', { ascending: false }).limit(limit + 12);
     if (before) q = q.lt('created_at', before);
     return chk(await q).filter(p => !muted.has(p.user_id)).slice(0, limit);
@@ -452,7 +457,7 @@ export const api = {
 
   async getUserPosts(userId, { full = false, before = null, limit = 30 } = {}) {
     let q = sb.from('posts')
-      .select(full ? POST_SELECT : 'id, image_url, media_type, media_items, is_pinned, created_at')
+      .select(full ? POST_SELECT : 'id, image_url, thumb_url, media_type, media_items, is_pinned, created_at')
       .eq('user_id', userId).eq('is_archived', false)
       .order('is_pinned', { ascending: false })
       .order('created_at', { ascending: false }).limit(limit);
@@ -464,20 +469,20 @@ export const api = {
   async getArchivedPosts() {
     requireMe();
     return chk(await sb.from('posts')
-      .select('id, image_url, media_type, media_items, created_at')
+      .select('id, image_url, thumb_url, media_type, media_items, created_at')
       .eq('user_id', me.id).eq('is_archived', true)
       .order('created_at', { ascending: false }).limit(60));
   },
 
   async getUserPlaces(userId) {
     const rows = chk(await sb.from('posts')
-      .select('id, image_url, location, location_lower, created_at')
+      .select('id, image_url, thumb_url, location, location_lower, created_at')
       .eq('user_id', userId).eq('is_archived', false).not('location', 'is', null)
       .order('created_at', { ascending: false }).limit(120));
     const map = new Map();
     for (const r of rows) {
       const k = r.location_lower || r.location.toLowerCase();
-      if (!map.has(k)) map.set(k, { location: r.location, count: 1, thumb: r.image_url });
+      if (!map.has(k)) map.set(k, { location: r.location, count: 1, thumb: r.thumb_url || r.image_url });
       else map.get(k).count++;
     }
     return [...map.values()];
@@ -485,7 +490,7 @@ export const api = {
 
   async getTaggedPosts(userId) {
     const rows = chk(await sb.from('post_tags')
-      .select('post:posts!post_tags_post_id_fkey!inner(id, image_url, media_type, media_items, is_archived, created_at)')
+      .select('post:posts!post_tags_post_id_fkey!inner(id, image_url, thumb_url, media_type, media_items, is_archived, created_at)')
       .eq('tagged_user_id', userId).order('created_at', { ascending: false }).limit(60));
     return rows.map(r => r.post).filter(p => p && !p.is_archived);
   },
@@ -493,7 +498,7 @@ export const api = {
   async getSavedPosts(collection = null) {
     requireMe();
     const rows = chk(await sb.from('bookmarks')
-      .select('collection, post:posts!bookmarks_post_id_fkey!inner(id, image_url, media_type, media_items, is_archived, created_at)')
+      .select('collection, post:posts!bookmarks_post_id_fkey!inner(id, image_url, thumb_url, media_type, media_items, is_archived, created_at)')
       .eq('user_id', me.id).order('created_at', { ascending: false }).limit(120));
     const valid = rows.filter(r => r.post && !r.post.is_archived);
     const counts = new Map();
@@ -511,7 +516,7 @@ export const api = {
 
   async getHashtagPosts(tag, { before = null, limit = 30 } = {}) {
     const clean = tag.toLowerCase().replace(/^#/, '');
-    let q = sb.from('posts').select('id, image_url, media_type, media_items, created_at', { count: 'exact' })
+    let q = sb.from('posts').select('id, image_url, thumb_url, media_type, media_items, created_at', { count: 'exact' })
       .eq('is_archived', false).contains('hashtags', [clean]).order('created_at', { ascending: false }).limit(limit);
     if (before) q = q.lt('created_at', before);
     const { data, count, error } = await q;
@@ -521,7 +526,7 @@ export const api = {
 
   async getLocationPosts(location, { before = null, limit = 30 } = {}) {
     const clean = location.trim().toLowerCase();
-    let q = sb.from('posts').select('id, image_url, media_type, media_items, created_at', { count: 'exact' })
+    let q = sb.from('posts').select('id, image_url, thumb_url, media_type, media_items, created_at', { count: 'exact' })
       .eq('is_archived', false).eq('location_lower', clean).order('created_at', { ascending: false }).limit(limit);
     if (before) q = q.lt('created_at', before);
     const { data, count, error } = await q;
@@ -533,7 +538,7 @@ export const api = {
     const clean = q.trim();
     if (!clean) return [];
     return chk(await sb.from('posts')
-      .select('id, image_url, media_type, media_items, caption, created_at')
+      .select('id, image_url, thumb_url, media_type, media_items, caption, created_at')
       .eq('is_archived', false).ilike('caption', `%${clean}%`)
       .order('created_at', { ascending: false }).limit(36));
   },
@@ -544,23 +549,40 @@ export const api = {
     return (await decorate([row]))[0];
   },
 
-  async createPost({ blob, mediaBlobs = null, videoFile = null, durationSec = null, caption = '', filter = 'normal', location = '', tags = [], music = null }) {
+  async createPost({ blob, thumbBlob = null, mediaBlobs = null, videoFile = null, durationSec = null, caption = '', filter = 'normal', location = '', tags = [], music = null }) {
     requireMe();
-    let firstImg, mediaItems = [];
+    let firstImg, mediaItems = [], thumbUp = null;
+    const thumbTask = thumbBlob
+      ? uploadMedia(thumbBlob, `thumb-${crypto.randomUUID()}.${imgExt(thumbBlob)}`, imgMime(thumbBlob)).catch(() => null)
+      : Promise.resolve(null);
+
     if (mediaBlobs && mediaBlobs.length > 1) {
-      const uploads = await Promise.all(
-        mediaBlobs.map(item => uploadMedia(item.blob, `${crypto.randomUUID()}.jpg`, 'image/jpeg')
-          .then(u => ({ url: u.url, path: u.path, filter: item.filter || filter })))
-      );
+      const [uploads, th] = await Promise.all([
+        Promise.all(
+          mediaBlobs.map(item => uploadMedia(item.blob, `${crypto.randomUUID()}.${imgExt(item.blob)}`, imgMime(item.blob))
+            .then(u => ({ url: u.url, path: u.path, filter: item.filter || filter })))
+        ),
+        thumbTask,
+      ]);
       firstImg = { url: uploads[0].url, path: uploads[0].path };
       mediaItems = uploads;
+      thumbUp = th;
     } else {
-      firstImg = await uploadMedia(blob, `${crypto.randomUUID()}.jpg`, 'image/jpeg');
+      const [img, th] = await Promise.all([
+        uploadMedia(blob, `${crypto.randomUUID()}.${imgExt(blob)}`, imgMime(blob)),
+        thumbTask,
+      ]);
+      firstImg = img;
+      thumbUp = th;
     }
     let videoUrl = null, videoPath = null, mediaType = 'image';
     if (videoFile) {
-      const ext = (videoFile.name?.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
-      const mime = videoFile.type || (ext === 'webm' ? 'video/webm' : ext === 'mov' ? 'video/quicktime' : 'video/mp4');
+      const cleanMime = (videoFile.type || '').split(';')[0].trim();
+      const ext = cleanMime === 'video/webm' ? 'webm'
+        : cleanMime === 'video/quicktime' ? 'mov'
+        : cleanMime === 'video/mp4' ? 'mp4'
+        : ((videoFile.name?.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4');
+      const mime = cleanMime || (ext === 'webm' ? 'video/webm' : ext === 'mov' ? 'video/quicktime' : 'video/mp4');
       const vid = await uploadMedia(videoFile, `${crypto.randomUUID()}.${ext}`, mime);
       videoUrl = vid.url; videoPath = vid.path; mediaType = 'video';
     }
@@ -570,6 +592,8 @@ export const api = {
         user_id: me.id,
         image_url: firstImg.url,
         image_path: firstImg.path,
+        thumb_url: thumbUp?.url || null,
+        thumb_path: thumbUp?.path || null,
         media_items: mediaItems,
         music: music || null,
         caption: caption || null,
@@ -626,10 +650,10 @@ export const api = {
 
   async deletePost(id) {
     requireMe();
-    const row = chk(await sb.from('posts').select('image_path, video_path, media_items').eq('id', id).eq('user_id', me.id).maybeSingle());
+    const row = chk(await sb.from('posts').select('image_path, thumb_path, video_path, media_items').eq('id', id).eq('user_id', me.id).maybeSingle());
     if (!row) return;
     chk(await sb.from('posts').delete().eq('id', id));
-    const paths = [row.image_path, row.video_path, ...(row.media_items || []).map(x => x.path)].filter(Boolean);
+    const paths = [row.image_path, row.thumb_path, row.video_path, ...(row.media_items || []).map(x => x.path)].filter(Boolean);
     if (paths.length) await sb.storage.from(BUCKET).remove([...new Set(paths)]);
   },
 
@@ -722,13 +746,13 @@ export const api = {
   async getActivity() {
     requireMe();
     const [likes, comments, follows, tags, myFollowing, mySentReqs] = await Promise.all([
-      sb.from('likes').select(`created_at, user:profiles!likes_user_id_fkey(${USER_COLS}), post:posts!likes_post_id_fkey!inner(id, image_url, user_id)`)
+      sb.from('likes').select(`created_at, user:profiles!likes_user_id_fkey(${USER_COLS}), post:posts!likes_post_id_fkey!inner(id, image_url, thumb_url, user_id)`)
         .eq('post.user_id', me.id).neq('user_id', me.id).order('created_at', { ascending: false }).limit(40),
-      sb.from('comments').select(`body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS}), post:posts!comments_post_id_fkey!inner(id, image_url, user_id)`)
+      sb.from('comments').select(`body, created_at, user:profiles!comments_user_id_fkey(${USER_COLS}), post:posts!comments_post_id_fkey!inner(id, image_url, thumb_url, user_id)`)
         .eq('post.user_id', me.id).neq('user_id', me.id).order('created_at', { ascending: false }).limit(40),
       sb.from('follows').select(`created_at, user:profiles!follows_follower_id_fkey(${USER_COLS})`)
         .eq('following_id', me.id).order('created_at', { ascending: false }).limit(40),
-      sb.from('post_tags').select(`created_at, post:posts!post_tags_post_id_fkey!inner(id, image_url, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
+      sb.from('post_tags').select(`created_at, post:posts!post_tags_post_id_fkey!inner(id, image_url, thumb_url, user:profiles!posts_user_id_fkey(${USER_COLS}))`)
         .eq('tagged_user_id', me.id).order('created_at', { ascending: false }).limit(20),
       getMyFollowingSet(),
       sb.from('follow_requests').select('target_id').eq('requester_id', me.id),
@@ -744,7 +768,7 @@ export const api = {
         is_requested: sentSet.has(r.user.id),
       })),
       ...chk(tags).filter(r => r.post?.user && r.post.user.id !== me.id)
-        .map(r => ({ type: 'tag', created_at: r.created_at, user: r.post.user, post: { id: r.post.id, image_url: r.post.image_url } })),
+        .map(r => ({ type: 'tag', created_at: r.created_at, user: r.post.user, post: { id: r.post.id, image_url: r.post.image_url, thumb_url: r.post.thumb_url || null } })),
     ];
     return items.sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 60);
   },
@@ -894,7 +918,7 @@ export const api = {
 
   async createStory({ blob, caption = '', filter = 'normal', music = null, closeFriendsOnly = false }) {
     requireMe();
-    const up = await uploadMedia(blob, `story-${crypto.randomUUID()}.jpg`, 'image/jpeg');
+    const up = await uploadMedia(blob, `story-${crypto.randomUUID()}.${imgExt(blob)}`, imgMime(blob));
     return chk(await sb.from('stories')
       .insert({
         user_id: me.id, image_url: up.url, image_path: up.path,
@@ -1117,7 +1141,7 @@ export const api = {
     requireMe();
     let imageUrl = null, imagePath = null;
     if (imageBlob) {
-      const up = await uploadMedia(imageBlob, `dm-${crypto.randomUUID()}.jpg`, 'image/jpeg');
+      const up = await uploadMedia(imageBlob, `dm-${crypto.randomUUID()}.${imgExt(imageBlob)}`, imgMime(imageBlob));
       imageUrl = up.url; imagePath = up.path;
     }
     const { data, error } = await sb.from('direct_messages')
@@ -1199,7 +1223,7 @@ export const api = {
     requireMe();
     let imageUrl = null, imagePath = null;
     if (imageBlob) {
-      const up = await uploadMedia(imageBlob, `grp-${crypto.randomUUID()}.jpg`, 'image/jpeg');
+      const up = await uploadMedia(imageBlob, `grp-${crypto.randomUUID()}.${imgExt(imageBlob)}`, imgMime(imageBlob));
       imageUrl = up.url; imagePath = up.path;
     }
     return chk(await sb.from('group_messages')
