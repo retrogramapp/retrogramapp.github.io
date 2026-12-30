@@ -1,29 +1,36 @@
-// Retrogram 2011 iOS 5 Camera Engine (v31)
-// Automatically uses true native Swift AVFoundation camera inside v2.3+/v2.4+ sideloaded IPA,
-// and falls back seamlessly to our built-in live 2011 iOS 5 getUserMedia viewfinder everywhere else!
+// Retrogram 2011 iOS 5 Camera & Native Gallery Bridge (v32)
+// - Full-bleed 9:16 default viewfinder (zero black borders!)
+// - Exact 1:1-ish caramel-leather shutter icon matching #tab-new on bottom bar
+// - Native Swift PhotoKit Album Picker bridge (v2.5 IPA) + Direct Save to Photos
 
-import { FILTERS, filterToCss } from './filters.js?v=31';
+import { FILTERS, filterToCss } from './filters.js?v=32';
 
 const CAM_FILTERS = ['normal', 'sunday', 'coast', 'honey', 'dusk', 'faded', 'polar', 'ember', 'noir', 'sepia', 'chrome'];
 const LAST_THUMB_KEY = 'rg-last-photo-thumb';
 
+// Exact same camera glyph used on the bottom tabbar (#tab-new) so it stays identical on open!
+const TABBAR_CAM_SVG = '<svg viewBox="0 0 24 24"><path class="ic-main" fill-rule="evenodd" d="M8.6 4.3h6.8l1.6 2.6H20a2.1 2.1 0 0 1 2.1 2.1v10.2a2.1 2.1 0 0 1-2.1 2.1H4a2.1 2.1 0 0 1-2.1-2.1V9a2.1 2.1 0 0 1 2.1-2.1h3zM12 8.1a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8zM17.3 8.6h2.6v1.7h-2.6z"/><circle class="ic-main" cx="12" cy="13.5" r="3.7"/><path class="ic-gloss" d="M3.6 9.2A1.4 1.4 0 0 1 5 7.8h14a1.4 1.4 0 0 1 1.4 1.4v2.2c-4.9-1.3-12-1.3-16.8 0z"/><ellipse cx="10.7" cy="12.2" rx="1.3" ry=".85" fill="#fff" opacity=".6"/></svg>';
+
 let pendingNativeResolve = null;
 let pendingSaveResolve = null;
+let pendingGalleryResolve = null;
 
-// Callback invoked by Swift App.swift when native AVFoundation camera finishes
 window.__rgNativeCameraResult = function (payload) {
   const cb = pendingNativeResolve;
   pendingNativeResolve = null;
-  if (!cb) return;
-  cb(payload || { kind: 'cancel' });
+  if (cb) cb(payload || { kind: 'cancel' });
 };
 
-// Callback invoked by Swift App.swift when native Photos save finishes
 window.__rgNativeSaveResult = function (payload) {
   const cb = pendingSaveResolve;
   pendingSaveResolve = null;
-  if (!cb) return;
-  cb(payload || { ok: false });
+  if (cb) cb(payload || { ok: false });
+};
+
+window.__rgNativeGalleryResult = function (payload) {
+  const cb = pendingGalleryResolve;
+  pendingGalleryResolve = null;
+  if (cb) cb(payload || { kind: 'cancel' });
 };
 
 function base64ToFile(b64, mime, filename) {
@@ -50,7 +57,6 @@ function haptic(style = 'light') {
   try { window.webkit?.messageHandlers?.retrogram?.postMessage({ type: 'haptic', style }); } catch {}
 }
 
-/** Remember a tiny 120x120 JPEG thumbnail for the camera's bottom-left gallery preview button. */
 export function rememberLatestPhotoThumb(dataUrl) {
   if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return;
   try {
@@ -77,17 +83,44 @@ export function getLatestPhotoThumb() {
 }
 
 /**
- * Save a photo or video directly to the user's native Photos app:
- * - Inside Retrogram iOS v2.4+ IPA: native PHPhotoLibrary save!
- * - On iOS Safari / Home Screen PWA: native Web Share Sheet ("Save Image" / "Save Video")
- * - On Desktop / unsupported browsers: clean file download
+ * Opens the Native iOS PhotoKit Recents & Albums Gallery Picker (v2.5+ IPA).
+ * Tile #1 is the Retrogram Camera button; includes full iPhone Photos album switcher.
+ * Returns null if not running in the v2.5+ native iOS IPA so callers fall back cleanly.
  */
+export function openNativeGalleryPicker({ allowMulti = true } = {}) {
+  const bridge = window.webkit?.messageHandlers?.retrogram;
+  if (!bridge || window.__rgNativeGalleryPicker !== true) return null;
+  return new Promise(resolve => {
+    pendingGalleryResolve = payload => {
+      if (!payload || payload.kind === 'cancel') { resolve({ kind: 'cancel' }); return; }
+      if (payload.kind === 'camera') { resolve({ kind: 'camera' }); return; }
+      if (payload.kind === 'files' && Array.isArray(payload.items)) {
+        const files = payload.items
+          .filter(it => it && it.data)
+          .map((it, idx) => {
+            const mime = it.mime || (it.kind === 'video' ? 'video/mp4' : 'image/jpeg');
+            const ext = it.kind === 'video' ? 'mp4' : 'jpg';
+            return base64ToFile(it.data, mime, `retrogram-pick-${Date.now()}-${idx}.${ext}`);
+          });
+        resolve({ kind: 'files', files });
+        return;
+      }
+      resolve({ kind: 'cancel' });
+    };
+    try {
+      bridge.postMessage({ type: 'openGalleryPicker', allowMulti: !!allowMulti });
+    } catch {
+      pendingGalleryResolve = null;
+      resolve(null);
+    }
+  });
+}
+
 export async function saveMediaToPhotos({ blob, filename = `retrogram-${Date.now()}.jpg`, kind = 'image' } = {}) {
   if (!blob) return { ok: false, error: 'Nothing to save.' };
   const mime = blob.type || (kind === 'video' ? 'video/mp4' : 'image/jpeg');
   const bridge = window.webkit?.messageHandlers?.retrogram;
 
-  // 1. Native iOS .ipa direct PHPhotoLibrary save (v2.4+)
   if (bridge && window.__rgNativeSavePhotos === true) {
     try {
       const b64 = await blobToBase64(blob);
@@ -103,7 +136,6 @@ export async function saveMediaToPhotos({ blob, filename = `retrogram-${Date.now
     } catch {}
   }
 
-  // 2. iOS Safari / PWA Web Share with Files -> native "Save Image" / "Save Video" straight into Photos
   const file = blob instanceof File ? blob : new File([blob], filename, { type: mime });
   if (navigator.share && navigator.canShare) {
     try {
@@ -116,7 +148,6 @@ export async function saveMediaToPhotos({ blob, filename = `retrogram-${Date.now
     }
   }
 
-  // 3. Clean download fallback
   try {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -132,25 +163,15 @@ export async function saveMediaToPhotos({ blob, filename = `retrogram-${Date.now
   }
 }
 
-/**
- * Opens the Retrogram 2011 iOS 5 Camera.
- * @param {object} opts
- * @param {boolean} [opts.allowVideo=true] Allow switching to 15s Video mode
- * @param {string} [opts.fallbackThumbUrl] Fallback image URL for gallery button if no local thumb saved
- * @param {function} [opts.onCapture] Called with ({ file, kind: 'image'|'video', filter, aspect })
- * @param {function} [opts.onLibrary] Called when user taps the Photo Library button
- * @param {function} [opts.onCancel] Called when user closes camera without capturing
- * @param {function} [opts.onSystemFallback] Called if user chooses System Camera fallback
- */
 export function openRetrogramCamera({
   allowVideo = true,
+  defaultAspect = '9:16',
   fallbackThumbUrl = '',
   onCapture = () => {},
   onLibrary = null,
   onCancel = null,
   onSystemFallback = null,
 } = {}) {
-  // 1. Native Swift AVFoundation Camera Bridge (Retrogram iOS v2.3+/v2.4+ IPA)
   const bridge = window.webkit?.messageHandlers?.retrogram;
   if (bridge && window.__rgNativeCamera === true) {
     return new Promise(resolve => {
@@ -162,30 +183,29 @@ export function openRetrogramCamera({
           const mime = res.mime || (res.kind === 'video' ? 'video/mp4' : 'image/jpeg');
           const ext = res.kind === 'video' ? 'mp4' : 'jpg';
           const file = base64ToFile(res.data, mime, `retrogram-${Date.now()}.${ext}`);
-          onCapture({ file, kind: res.kind, filter: res.filter || 'normal', aspect: res.aspect || 'orig' });
+          onCapture({ file, kind: res.kind, filter: res.filter || 'normal', aspect: res.aspect || defaultAspect || '9:16' });
         }
       };
       try {
-        bridge.postMessage({ type: 'openCamera', allowVideo: !!allowVideo });
+        bridge.postMessage({ type: 'openCamera', allowVideo: !!allowVideo, defaultAspect: defaultAspect || '9:16' });
       } catch {
         pendingNativeResolve = null;
-        openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback });
+        openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback });
         resolve(null);
       }
     });
   }
 
-  // 2. Built-in Live 2011 iOS 5 Web Camera Viewfinder (Home Screen PWA, Safari, Desktop)
-  return openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback });
+  return openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback });
 }
 
-function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback }) {
+function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback }) {
   document.querySelectorAll('.rg-cam, .rg-cam-flash').forEach(el => el.remove());
 
-  let mode = 'photo'; // 'photo' | 'video'
-  let facing = 'environment'; // 'environment' | 'user'
-  let flashMode = 'auto'; // 'off' | 'on' | 'auto'
-  let frameAspect = '1:1'; // '1:1' | '4:5' | 'orig'
+  let mode = 'photo';
+  let facing = 'environment';
+  let flashMode = 'auto';
+  let frameAspect = defaultAspect || '9:16'; // '9:16' (default full-bleed) | '4:5' | '1:1'
   let showGrid = true;
   let showFilters = false;
   let liveFilter = 'normal';
@@ -212,8 +232,6 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-label', 'Retrogram Camera');
 
-  // 100% Mathematically Symmetrical 8-Blade Mechanical Iris Shutter SVG
-  // Every single blade uses the exact same curved wedge path rotated in exact 45° increments around (50,50).
   const irisBlades = Array.from({ length: 8 }, (_, i) => {
     const a = i * 45;
     return `<g class="rg-iris-blade" style="--a:${a}deg">
@@ -223,7 +241,6 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
     </g>`;
   }).join('');
 
-  // Tactile Zoom Ruler Ticks (1.0x -> 4.0x in 0.1x steps = 31 ticks)
   const zoomTicksHtml = Array.from({ length: 31 }, (_, i) => {
     const val = +(1 + i * 0.1).toFixed(1);
     const maj = Math.abs(val - 1) < 0.01 || Math.abs(val - 1.5) < 0.01 || Math.abs(val - 2) < 0.01 || Math.abs(val - 3) < 0.01 || Math.abs(val - 4) < 0.01;
@@ -238,6 +255,9 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
   const flashOnSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>';
   const flashOffSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 9.5 6.8M6.6 10.6 4 14h6l-1 8 5.2-6.9M17.3 11 18 10h-4.5"/><path d="M3 3l18 18"/></svg>';
 
+  const stageArCls = frameAspect === '1:1' ? ' ar-1x1' : frameAspect === '4:5' ? ' ar-4x5' : '';
+  const arLblInit = frameAspect === '9:16' ? '9:16' : frameAspect;
+
   root.innerHTML = `
     <div class="rg-cam-top">
       <div class="rg-cam-top-group">
@@ -248,8 +268,8 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
         <button type="button" class="rg-cam-pill on" id="rgc-grid" aria-label="Toggle grid">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>
         </button>
-        <button type="button" class="rg-cam-pill" id="rgc-ar" aria-label="Frame aspect ratio">
-          <span id="rgc-ar-lbl">1:1</span>
+        <button type="button" class="rg-cam-pill ${frameAspect !== '9:16' ? 'on' : ''}" id="rgc-ar" aria-label="Frame aspect ratio">
+          <span id="rgc-ar-lbl">${arLblInit}</span>
         </button>
         <button type="button" class="rg-cam-pill" id="rgc-flt-btn" aria-label="Live filters">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9.5" cy="9.5" r="5"/><circle cx="14.5" cy="14.5" r="5"/></svg>
@@ -272,12 +292,12 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
     </div>
 
     <div class="rg-cam-stage-wrap">
-      <div class="rg-cam-stage" id="rgc-stage">
+      <div class="rg-cam-stage${stageArCls}" id="rgc-stage">
         <video class="rg-cam-video" id="rgc-video" playsinline autoplay muted></video>
         <div class="rg-cam-grid" id="rgc-grid-el"></div>
         <div class="rg-cam-focus" id="rgc-focus"></div>
         <div class="rg-cam-iris closed" id="rgc-iris">
-          <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice">
             <defs>
               <linearGradient id="rg-iris-blade-grad" x1="0" y1="0" x2="1" y2="1">
                 <stop offset="0" stop-color="#3c2f26"/>
@@ -326,9 +346,7 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
       <button type="button" class="rg-cam-lib-btn" id="rgc-lib" aria-label="Photo Library">${libBtnInner}</button>
 
       <div class="rg-cam-shutter-well" id="rgc-shutter-well">
-        <button type="button" class="rg-cam-shutter" id="rgc-shutter" aria-label="Take photo">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M8.6 4.3h6.8l1.6 2.6H20a2.1 2.1 0 0 1 2.1 2.1v10.2a2.1 2.1 0 0 1-2.1 2.1H4a2.1 2.1 0 0 1-2.1-2.1V9a2.1 2.1 0 0 1 2.1-2.1h3zM12 8.1a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8zM17.3 8.6h2.6v1.7h-2.6z"/><circle cx="12" cy="13.5" r="3.4"/></svg>
-        </button>
+        <button type="button" class="rg-cam-shutter" id="rgc-shutter" aria-label="Take photo">${TABBAR_CAM_SVG}</button>
       </div>
 
       ${allowVideo ? `
@@ -407,12 +425,10 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
     const next = Math.max(1, Math.min(4, +z || 1));
     zoom = next;
 
-    // Update zoom pill highlight + live decimal label on active stop!
     const btns = Array.from(zoomPill.querySelectorAll('button[data-z]'));
     let closest = btns[0], minDiff = 99;
     btns.forEach(b => {
-      const target = +b.dataset.z;
-      const diff = Math.abs(target - zoom);
+      const diff = Math.abs(+b.dataset.z - zoom);
       if (diff < minDiff) { minDiff = diff; closest = b; }
     });
     btns.forEach(b => {
@@ -421,7 +437,6 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
       b.textContent = on ? formatZoomLabel(zoom) : `${b.dataset.z}×`;
     });
 
-    // Update ruler dial ticks (each 0.1x tick = 7.5px stride)
     if (zoomReadout) zoomReadout.textContent = `${zoom.toFixed(1)}×`;
     if (zoomTicks) {
       const offsetPx = ((zoom - 1) / 0.1) * 7.5;
@@ -491,7 +506,7 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
         video: {
           facingMode: { ideal: facing },
           width: { ideal: 1920 },
-          height: { ideal: 1440 },
+          height: { ideal: 1080 },
         },
         audio: !!withAudio,
       };
@@ -537,7 +552,7 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
     } else {
       shutterBtn.setAttribute('aria-label', 'Take photo');
       shutterBtn.classList.remove('recording');
-      shutterBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M8.6 4.3h6.8l1.6 2.6H20a2.1 2.1 0 0 1 2.1 2.1v10.2a2.1 2.1 0 0 1-2.1 2.1H4a2.1 2.1 0 0 1-2.1-2.1V9a2.1 2.1 0 0 1 2.1-2.1h3zM12 8.1a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8zM17.3 8.6h2.6v1.7h-2.6z"/><circle cx="12" cy="13.5" r="3.4"/></svg>';
+      shutterBtn.innerHTML = TABBAR_CAM_SVG;
     }
   };
 
@@ -565,17 +580,28 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
       setTimeout(() => { flashOverlay.className = 'rg-cam-flash'; }, 90);
     }
 
-    // Precision symmetrical 8-blade iris shutter blink!
     iris.classList.add('closed');
 
-    // Capture full sensor aspect frame (respecting mirror & digital zoom) so Studio can crop to ANY aspect ratio!
+    // Crop cleanly to match the exact viewfinder (full 9:16 default with ZERO black bars!)
     const vw = video.videoWidth, vh = video.videoHeight;
+    const targetRatio = frameAspect === '1:1' ? 1 : frameAspect === '4:5' ? 0.8 : (9 / 16);
     const digitalZoom = hwZoomSupported ? 1 : zoom;
-    const cropW = vw / digitalZoom;
-    const cropH = vh / digitalZoom;
+    const srcRatio = vw / vh;
+    let cropW, cropH;
+    if (srcRatio > targetRatio) {
+      cropH = vh / digitalZoom;
+      cropW = cropH * targetRatio;
+    } else {
+      cropW = vw / digitalZoom;
+      cropH = cropW / targetRatio;
+    }
+    cropW = Math.min(vw, cropW);
+    cropH = Math.min(vh, cropH);
     const sx = (vw - cropW) / 2;
     const sy = (vh - cropH) / 2;
-    const scale = Math.min(1, 1440 / Math.max(cropW, cropH));
+
+    const maxLong = 1440;
+    const scale = Math.min(1, maxLong / Math.max(cropW, cropH));
     const outW = Math.max(480, Math.round(cropW * scale));
     const outH = Math.max(480, Math.round(cropH * scale));
 
@@ -698,11 +724,11 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
   });
   $('#rgc-ar').addEventListener('click', () => {
     haptic('light');
-    frameAspect = frameAspect === '1:1' ? '4:5' : frameAspect === '4:5' ? 'orig' : '1:1';
-    $('#rgc-ar-lbl').textContent = frameAspect === 'orig' ? 'Full' : frameAspect;
-    $('#rgc-ar').classList.toggle('on', frameAspect !== '1:1');
+    frameAspect = frameAspect === '9:16' ? '4:5' : frameAspect === '4:5' ? '1:1' : '9:16';
+    $('#rgc-ar-lbl').textContent = frameAspect;
+    $('#rgc-ar').classList.toggle('on', frameAspect !== '9:16');
     stage.classList.toggle('ar-4x5', frameAspect === '4:5');
-    stage.classList.toggle('ar-orig', frameAspect === 'orig');
+    stage.classList.toggle('ar-1x1', frameAspect === '1:1');
   });
   $('#rgc-flt-btn').addEventListener('click', () => {
     haptic('light');
@@ -729,7 +755,7 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
     applyVideoTransform();
   });
 
-  // Smooth Draggable Zoom Pill + Dial Scrubber (tap preset to glide, drag horizontally to scrub continuously!)
+  // Smooth Draggable Zoom Pill + Dial Scrubber
   let zDragActive = false, zDragging = false, zStartX = 0, zStartVal = 1, zTapTarget = null;
   zoomDock.addEventListener('pointerdown', e => {
     zDragActive = true;
@@ -747,10 +773,7 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
       zDragging = true;
       showZoomDial();
     }
-    if (zDragging) {
-      // Right drag increases zoom, left drag decreases (smooth 68px per 1.0x)
-      applyZoom(zStartVal + dx / 68, { fromScrub: true });
-    }
+    if (zDragging) applyZoom(zStartVal + dx / 68, { fromScrub: true });
   });
   const endZoomDrag = e => {
     if (!zDragActive) return;
@@ -770,7 +793,6 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
   zoomDock.addEventListener('pointerup', endZoomDrag);
   zoomDock.addEventListener('pointercancel', endZoomDrag);
 
-  // Pinch-to-zoom on viewfinder
   let pinchDist0 = 0, pinchZoom0 = 1;
   stage.addEventListener('touchstart', e => {
     if (e.touches.length === 2) {
@@ -790,7 +812,6 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
     if (e.touches.length < 2 && zoomDial && !zoomDial.hidden) scheduleHideZoomDial(750);
   }, { passive: true });
 
-  // Tap-to-Focus classic 2011 iOS 5 focus reticle
   stage.addEventListener('click', e => {
     if (e.target.closest('#rgc-zoom-dock, #rgc-fallback')) return;
     if (zoomDial && !zoomDial.hidden) zoomDial.hidden = true;
@@ -805,7 +826,6 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
     haptic('light');
   });
 
-  // Bottom Deck controls
   $('#rgc-lib').addEventListener('click', () => {
     haptic('light');
     cleanup();
@@ -814,12 +834,10 @@ function openWebCamera({ allowVideo, fallbackThumbUrl, onCapture, onLibrary, onC
   $('#rgc-fb-lib').addEventListener('click', () => { cleanup(); onLibrary?.(); });
   $('#rgc-sys').addEventListener('click', () => { cleanup(); onSystemFallback?.(); });
 
-  // Always-visible Photo / Video icon buttons + sliding switch!
   modePhotoBtn?.addEventListener('click', () => setMode('photo'));
   modeVideoBtn?.addEventListener('click', () => setMode('video'));
   modeTrack?.addEventListener('click', () => setMode(mode === 'photo' ? 'video' : 'photo'));
 
-  // Shutter button: tap to snap photo (or toggle video recording), OR press-and-hold in Photo mode for quick 15s video!
   let holdTimer = 0, heldForVideo = false;
   shutterBtn.addEventListener('pointerdown', () => {
     if (!allowVideo || mode !== 'photo' || isRecording) return;

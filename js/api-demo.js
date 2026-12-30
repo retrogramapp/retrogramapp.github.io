@@ -612,15 +612,16 @@ export const api = {
     requireMe();
     const now = new Date().toISOString();
     const fSet = new Set([me.id, ...db.follows.filter(f => f.follower_id === me.id && !isMuted(f.following_id)).map(f => f.following_id)]);
-    const viewed = new Set((db.story_views || []).filter(v => v.viewer_id === me.id).map(v => v.story_id));
+    const viewMap = new Map((db.story_views || []).filter(v => v.viewer_id === me.id).map(v => [v.story_id, !!v.liked]));
     const grouped = new Map();
     for (const s of (db.stories || []).filter(x => fSet.has(x.user_id) && x.expires_at > now)) {
       if (s.close_friends_only && s.user_id !== me.id && !(db.close_friends || []).some(cf => cf.user_id === s.user_id && cf.friend_id === me.id)) continue;
       const u = pub(userById(s.user_id)); if (!u) continue;
       if (!grouped.has(s.user_id)) grouped.set(s.user_id, { user: u, stories: [], hasUnseen: false, hasCloseFriends: false });
       const g = grouped.get(s.user_id);
-      const seen = viewed.has(s.id) || s.user_id === me.id;
-      g.stories.push({ ...s, user: u, seen });
+      const seen = viewMap.has(s.id) || s.user_id === me.id;
+      const liked_by_me = viewMap.get(s.id) === true;
+      g.stories.push({ ...s, user: u, seen, liked_by_me });
       if (!seen) g.hasUnseen = true;
       if (s.close_friends_only) g.hasCloseFriends = true;
     }
@@ -647,12 +648,30 @@ export const api = {
   async deleteStory(id) { requireMe(); db.stories = db.stories.filter(s => !(s.id === id && s.user_id === me.id)); save(); },
   async markStoryViewed(storyId) {
     if (!me) return; db.story_views = db.story_views || [];
-    if (!db.story_views.some(v => v.story_id === storyId && v.viewer_id === me.id)) { db.story_views.push({ story_id: storyId, viewer_id: me.id, viewed_at: new Date().toISOString() }); save(); }
+    if (!db.story_views.some(v => v.story_id === storyId && v.viewer_id === me.id)) {
+      db.story_views.push({ story_id: storyId, viewer_id: me.id, liked: false, liked_at: null, viewed_at: new Date().toISOString() });
+      save();
+    }
+  },
+  async setStoryLike(storyId, liked) {
+    requireMe(); db.story_views = db.story_views || [];
+    let row = db.story_views.find(v => v.story_id === storyId && v.viewer_id === me.id);
+    if (!row) {
+      row = { story_id: storyId, viewer_id: me.id, liked: !!liked, liked_at: liked ? new Date().toISOString() : null, viewed_at: new Date().toISOString() };
+      db.story_views.push(row);
+    } else {
+      row.liked = !!liked;
+      row.liked_at = liked ? new Date().toISOString() : null;
+    }
+    save();
   },
   async getStoryViews(storyId) {
     requireMe();
-    return (db.story_views || []).filter(v => v.story_id === storyId && v.viewer_id !== me.id)
-      .map(v => ({ viewed_at: v.viewed_at, user: pub(userById(v.viewer_id)) })).filter(v => v.user);
+    return (db.story_views || [])
+      .filter(v => v.story_id === storyId && v.viewer_id !== me.id)
+      .sort((a, b) => (b.liked ? 1 : 0) - (a.liked ? 1 : 0) || b.viewed_at.localeCompare(a.viewed_at))
+      .map(v => ({ viewed_at: v.viewed_at, liked: !!v.liked, liked_at: v.liked_at || null, user: pub(userById(v.viewer_id)) }))
+      .filter(v => v.user);
   },
   async getMyAllStories() { requireMe(); return (db.stories || []).filter(s => s.user_id === me.id).sort(newest); },
   async getCloseFriends() { requireMe(); return (db.close_friends || []).filter(cf => cf.user_id === me.id).map(cf => pub(userById(cf.friend_id))).filter(Boolean); },

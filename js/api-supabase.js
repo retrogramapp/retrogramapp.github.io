@@ -896,9 +896,9 @@ export const api = {
                  user:profiles!stories_user_id_fkey(${USER_COLS})`)
         .in('user_id', ids).gt('expires_at', nowIso)
         .order('created_at', { ascending: true }).limit(150),
-      sb.from('story_views').select('story_id').eq('viewer_id', me.id),
+      sb.from('story_views').select('story_id, liked').eq('viewer_id', me.id),
     ]);
-    const viewed = new Set(chk(viewsRes).map(v => v.story_id));
+    const viewMap = new Map(chk(viewsRes).map(v => [v.story_id, !!v.liked]));
     const grouped = new Map();
     for (const s of chk(storiesRes)) {
       if (!s.user) continue;
@@ -906,8 +906,9 @@ export const api = {
         grouped.set(s.user_id, { user: s.user, stories: [], hasUnseen: false, hasCloseFriends: false });
       }
       const g = grouped.get(s.user_id);
-      const seen = viewed.has(s.id) || s.user_id === me.id;
-      g.stories.push({ ...s, seen });
+      const seen = viewMap.has(s.id) || s.user_id === me.id;
+      const liked_by_me = viewMap.get(s.id) === true;
+      g.stories.push({ ...s, seen, liked_by_me });
       if (!seen) g.hasUnseen = true;
       if (s.close_friends_only) g.hasCloseFriends = true;
     }
@@ -954,14 +955,30 @@ export const api = {
 
   async markStoryViewed(storyId) {
     if (!me) return;
-    await sb.from('story_views').upsert({ story_id: storyId, viewer_id: me.id }, { onConflict: 'story_id,viewer_id' });
+    await sb.from('story_views').upsert(
+      { story_id: storyId, viewer_id: me.id },
+      { onConflict: 'story_id,viewer_id', ignoreDuplicates: true }
+    );
+  },
+
+  async setStoryLike(storyId, liked) {
+    requireMe();
+    const row = {
+      story_id: storyId,
+      viewer_id: me.id,
+      liked: !!liked,
+      liked_at: liked ? new Date().toISOString() : null,
+    };
+    chk(await sb.from('story_views').upsert(row, { onConflict: 'story_id,viewer_id' }));
   },
 
   async getStoryViews(storyId) {
     requireMe();
     const rows = chk(await sb.from('story_views')
-      .select(`viewed_at, user:profiles!story_views_viewer_id_fkey(${USER_COLS})`)
-      .eq('story_id', storyId).order('viewed_at', { ascending: false }));
+      .select(`viewed_at, liked, liked_at, user:profiles!story_views_viewer_id_fkey(${USER_COLS})`)
+      .eq('story_id', storyId)
+      .order('liked', { ascending: false })
+      .order('viewed_at', { ascending: false }));
     return rows.filter(r => r.user && r.user.id !== me.id);
   },
 
