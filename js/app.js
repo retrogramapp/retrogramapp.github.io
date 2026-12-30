@@ -1,11 +1,14 @@
-import { api, DEMO } from './api.js?v=28';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=28';
+import { api, DEMO } from './api.js?v=31';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=31';
 import {
-  FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, compressCanvas,
-  makeThumbCanvas, compressVideo, cropRect, filterToCss, renderVideoPoster,
-} from './filters.js?v=28';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=28';
-import { openRetrogramCamera } from './camera.js?v=28';
+  FILTERS, ASPECT_PRESETS, defaultEdits, loadImage, renderFrame, renderSquare, resolveAspectRatio,
+  canvasToBlob, compressCanvas, makeThumbCanvas, compressVideo, cropRect, filterToCss, renderVideoPoster,
+} from './filters.js?v=31';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=31';
+import { openRetrogramCamera, rememberLatestPhotoFromCanvas, saveMediaToPhotos } from './camera.js?v=31';
+
+let newStudioCtrl = null;
+let latestUserPhotoUrl = '';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -1618,12 +1621,14 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     clearTimeout(timer);
     remainingMs = Math.max(400, remainingMs - (Date.now() - startedAt));
     root.classList.add(hideChrome ? 'holding' : 'paused');
+    $('#sv-vid', root)?.pause();
   };
   const resumeStory = () => {
     if (!paused) return;
     paused = false;
     root.classList.remove('holding', 'paused');
     startedAt = Date.now();
+    $('#sv-vid', root)?.play().catch(() => {});
     timer = setTimeout(() => advance(1), remainingMs);
   };
 
@@ -1644,9 +1649,9 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     }
   };
 
-  const startTimer = () => {
+  const startTimer = (durMs = 5500) => {
     clearTimeout(timer);
-    remainingMs = 5500;
+    remainingMs = durMs;
     if (paused) return;
     startedAt = Date.now();
     timer = setTimeout(() => advance(1), remainingMs);
@@ -1659,17 +1664,21 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     const s = g?.stories?.[sIdx];
     if (!s) return close();
     const isMine = me && g.user.id === me.id;
+    const isVideoStory = s.media_type === 'video' && s.video_url;
+    const storyDurMs = isVideoStory ? Math.max(3000, Math.min(15500, Math.round((s.duration_sec || 10) * 1000))) : 5500;
     if (!isHighlight && !isMine && !s.seen) {
       s.seen = true;
       api.markStoryViewed(s.id).catch(() => {});
     }
 
-    const musHtml = s.music ? `
+    const musHtml = s.music && !isVideoStory ? `
       <button type="button" class="music-btn" id="sv-mus" style="position:static;margin-left:auto;margin-right:4px">♪ ${esc(s.music.track)}</button>` : '';
+    const vidMuteHtml = isVideoStory ? `
+      <button type="button" class="music-btn" id="sv-mute" style="position:static;margin-left:auto;margin-right:4px">🔇 Muted</button>` : '';
 
     root.innerHTML = `<div class="sv-card" id="sv-card">
       <div class="sv-bars">
-        ${g.stories.map((_, i) => `<div class="sv-bar ${i < sIdx ? 'done' : i === sIdx ? 'active' : ''}"><i></i></div>`).join('')}
+        ${g.stories.map((_, i) => `<div class="sv-bar ${i < sIdx ? 'done' : i === sIdx ? 'active' : ''}" style="${i === sIdx ? `--sv-dur:${(storyDurMs / 1000).toFixed(2)}s` : ''}"><i></i></div>`).join('')}
       </div>
       <div class="sv-head">
         <a href="#/u/${esc(g.user.username)}" id="sv-prof" style="display:flex;align-items:center;gap:8px;color:#fffaf3">
@@ -1677,11 +1686,13 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
           <div><b>${esc(g.user.username)}${vbadge(g.user)}</b> <span style="opacity:.7;font-size:12px">${timeAgo(s.created_at)}</span></div>
         </a>
         ${s.close_friends_only ? '<span class="sv-cf-pill">★ Close Friends</span>' : ''}
-        ${musHtml}
+        ${musHtml}${vidMuteHtml}
         <button type="button" class="sv-close" id="sv-close" aria-label="Close">×</button>
       </div>
       <div class="sv-stage">
-        <img ${csrcAttr(s.image_url)} decoding="async" alt="">
+        ${isVideoStory
+          ? `<video id="sv-vid" src="${esc(s.video_url)}" poster="${esc(fastImgSrc(s.image_url))}" playsinline autoplay loop muted style="filter:${esc(filterToCss(s.filter))}"></video>`
+          : `<img ${csrcAttr(s.image_url)} decoding="async" alt="">`}
         <div class="sv-tap-l" id="sv-prev"></div>
         <div class="sv-tap-r" id="sv-next"></div>
         ${s.caption ? `<div class="sv-caption">${esc(s.caption)}</div>` : ''}
@@ -1708,9 +1719,23 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     const nextStory = g.stories[sIdx + 1] || groups[gIdx + 1]?.stories?.[0];
     if (nextStory?.image_url) prefetchUrls([nextStory.image_url]);
 
-    // Force bar animation restart
+    // Wire video story audio & duration
+    const svVid = $('#sv-vid', root);
+    if (svVid) {
+      svVid.play().catch(() => {});
+      const muteBtn = $('#sv-mute', root);
+      muteBtn?.addEventListener('click', e => {
+        e.stopPropagation();
+        svVid.muted = !svVid.muted;
+        muteBtn.textContent = svVid.muted ? '🔇 Muted' : '🔊 Sound';
+      });
+    }
+
+    // Force bar animation restart with exact story duration
     const activeBar = $('.sv-bar.active', root);
     if (activeBar) {
+      const barFill = $('i', activeBar);
+      if (barFill) barFill.style.animationDuration = `${(storyDurMs / 1000).toFixed(2)}s`;
       activeBar.classList.remove('active');
       void activeBar.offsetWidth;
       activeBar.classList.add('active');
@@ -1987,7 +2012,7 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
       });
     }
 
-    startTimer();
+    startTimer(storyDurMs);
   };
 
   render();
@@ -2828,7 +2853,7 @@ function postCard(p, { full = false } = {}) {
       </div>
       <span class="ago">${p.is_pinned ? `<span class="pin-ic" title="Pinned">${ICON.pinPost}</span>` : ''}${ICON.clock}${timeAgo(p.created_at)}</span>
     </header>
-    <div class="post-img" data-action="tap">
+    <div class="post-img ${isCarousel ? 'carousel-img' : ''}" data-action="tap">
       ${mediaHtml}
       ${tagsHtml}
       ${musicBtnHtml}
@@ -2852,7 +2877,19 @@ function postCard(p, { full = false } = {}) {
   </article>`;
 }
 
-// Keep carousel indicators synced on swipe (captured via scroll event)
+  $view.addEventListener('load', e => {
+    const img = e.target;
+    if (!img || img.tagName !== 'IMG' || !img.naturalWidth || !img.naturalHeight) return;
+    if (img.matches('.carousel-slide:first-child img')) {
+      const box = img.closest('.post-img.carousel-img');
+      if (box) {
+        const ar = Math.max(0.5625, Math.min(2.1, img.naturalWidth / img.naturalHeight));
+        box.style.setProperty('--post-ar', ar.toFixed(4));
+      }
+    }
+  }, true);
+
+  // Keep carousel indicators synced on swipe (captured via scroll event)
 $view.addEventListener('scroll', e => {
   const track = e.target;
   if (!track?.dataset?.carousel) return;
@@ -3738,6 +3775,9 @@ async function viewProfile(ctx, username) {
       if (tab === 'grid') {
         const posts = await api.getUserPosts(prof.id, { full: false, limit: 60 });
         if (activeTab !== tab || !ctx.isAlive()) return;
+        if (mine && posts[0] && !latestUserPhotoUrl) {
+          latestUserPhotoUrl = fastImgSrc(posts[0].thumb_url || posts[0].image_url);
+        }
         content.innerHTML = posts.length ? grid(posts)
           : `<div class="empty small">${mine ? `<p>Share your first photo or 15s video.</p><p><a class="btn primary" href="#/new">Share now</a></p>` : '<p>No posts yet.</p>'}</div>`;
         hydrateCachedImages(content);
@@ -4895,6 +4935,9 @@ const ADJUST_TOOLS = [
 
 async function viewNew(t) {
   let mediaKind = null; // 'image' | 'video'
+  let dest = 'post'; // 'post' | 'story'
+  let aspect = 'orig'; // 'orig' | '1:1' | '4:5' | '3:4' | '4:3' | '16:9' | '9:16'
+  let returnTabIdx = 0;
   let slides = []; // [{ source, filter, edits, crop, thumbUrl }]
   let activeSlide = 0;
   let source = null, videoFile = null, videoDuration = 0;
@@ -4907,6 +4950,8 @@ async function viewNew(t) {
   let pickedMusic = null;
   const crop = { zoom: 1, x: 0.5, y: 0.5 };
 
+  const saveIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
+
   paint(t, `
     <div class="new-post">
       <div class="picker" id="picker">
@@ -4915,20 +4960,30 @@ async function viewNew(t) {
         <input type="file" id="cam-file" accept="image/*" capture="environment" hidden>
         <div class="empty-icon">${ICON.camera}</div>
         <b>Share photos, carousels, or 15s video</b>
-        <span class="muted">Select up to 10 photos for a carousel, add music, 16 filters & tags.</span>
+        <span class="muted">Shoot in any ratio, post to feed or Story, or save straight to Photos.</span>
         <div style="display:flex;gap:10px;margin-top:8px">
           <button type="button" class="btn primary" id="pick-cam">Open Camera</button>
           <button type="button" class="btn" id="pick-lib">Photo / Video Library</button>
         </div>
         <div class="picker-pills">
-          <span class="picker-pill">Carousels (10)</span>
-          <span class="picker-pill">Music ♪</span>
+          <span class="picker-pill">Any Aspect Ratio</span>
+          <span class="picker-pill">Post or Story</span>
           <span class="picker-pill">15s Video</span>
           <span class="picker-pill">16 Filters</span>
         </div>
       </div>
 
       <div id="editor" hidden>
+        <!-- Destination Switcher (Cancel | Feed Post vs Your Story | Save to Photos) -->
+        <div class="studio-dest-bar">
+          <button type="button" class="studio-cancel-top" id="studio-cancel-top">Cancel</button>
+          <div class="segmented" id="dest-mode">
+            <button type="button" data-dest="post" aria-pressed="true">Post</button>
+            <button type="button" data-dest="story" aria-pressed="false">Story</button>
+          </div>
+          <button type="button" class="studio-save-btn" id="save-photos" title="Save to Photos">${saveIconSvg}<span>Save</span></button>
+        </div>
+
         <div class="crop-wrap" id="crop-wrap">
           <canvas id="preview" width="600" height="600"></canvas>
           <video id="vid-preview" playsinline loop muted hidden></video>
@@ -4936,6 +4991,13 @@ async function viewNew(t) {
           <div class="ba-badge" id="ba-badge" hidden>Original</div>
           <div class="tag-layer" id="edit-tag-layer"></div>
         </div>
+
+        <!-- Aspect Ratio Picker (Any ratio for posts; grids always stay 1:1 square) -->
+        <div class="aspect-strip" id="aspect-strip">
+          <span class="aspect-strip-lbl">Ratio</span>
+          ${ASPECT_PRESETS.map(a => `<button type="button" class="aspect-pill ${a.key === 'orig' ? 'on' : ''}" data-ar="${a.key}">${a.label}</button>`).join('')}
+        </div>
+
         <div class="slide-tray" id="slide-tray" hidden></div>
         <div class="tag-hint" id="tag-hint" hidden>Tap anywhere on the photo to tag someone (tap × to remove)</div>
 
@@ -4992,19 +5054,29 @@ async function viewNew(t) {
           <div id="post-music-slot">
             <button type="button" class="btn sm" id="add-post-music">♪ Add Music</button>
           </div>
-          <input type="text" id="location" maxlength="80" placeholder="Add location (city, neighborhood, or place)" autocomplete="off">
-          <div id="loc-ac"></div>
-          <div class="loc-quick" id="loc-quick">
-            <button type="button" id="loc-detect" style="border-color:var(--accent-2);color:var(--accent-2);font-weight:bold">📍 Current Location</button>
+          <div id="story-only-fields" hidden>
+            <label class="toggle-row" style="padding:4px 0">
+              <span>Close Friends Only<small>Share with a green ring to your Close Friends list</small></span>
+              <input type="checkbox" class="ios-switch" id="studio-story-cf">
+            </label>
+          </div>
+          <div id="post-only-fields">
+            <input type="text" id="location" maxlength="80" placeholder="Add location (city, neighborhood, or place)" autocomplete="off">
+            <div id="loc-ac"></div>
+            <div class="loc-quick" id="loc-quick" style="margin-top:8px">
+              <button type="button" id="loc-detect" style="border-color:var(--accent-2);color:var(--accent-2);font-weight:bold">📍 Current Location</button>
+            </div>
           </div>
           <textarea id="caption" maxlength="2200" placeholder="Write a caption… add #hashtags or @mentions"></textarea>
           <div id="cap-ac"></div>
         </div>
 
         <div class="upload-bar" id="upload-bar" hidden><i></i></div>
-        <div class="row">
-          <button class="btn" id="change">Change media</button>
-          <button class="btn primary" id="share">Share</button>
+        <div class="studio-actions-row">
+          <button type="button" class="btn danger" id="studio-cancel">Cancel</button>
+          <button type="button" class="btn" id="studio-retake">Camera</button>
+          <button type="button" class="btn" id="change">Library</button>
+          <button type="button" class="btn primary" id="share">Share Post</button>
         </div>
       </div>
     </div>`);
@@ -5016,6 +5088,131 @@ async function viewNew(t) {
   const vidPreview = $('#vid-preview');
   const wrap = $('#crop-wrap');
   let raf = 0, showingOriginal = false;
+
+  const activeAspect = () => (dest === 'story' ? '9:16' : aspect);
+
+  const syncDestUI = () => {
+    const isStory = dest === 'story';
+    document.querySelectorAll('#dest-mode button').forEach(b => {
+      b.setAttribute('aria-pressed', String(b.dataset.dest === dest));
+    });
+    $('#post-only-fields').hidden = isStory;
+    $('#story-only-fields').hidden = !isStory;
+    $('#aspect-strip').hidden = isStory;
+    $('#t-tag').hidden = isStory;
+    if (isStory && tagMode) {
+      tagMode = false;
+      wrap.classList.remove('tag-mode');
+      $('#tag-hint').hidden = true;
+    }
+    $('#edit-tag-layer').hidden = isStory;
+    $('#caption').placeholder = isStory ? 'Add a story caption…' : 'Write a caption… add #hashtags or @mentions';
+    $('#share').textContent = isStory ? 'Share to Story' : 'Share Post';
+    if (mediaKind) {
+      setTopAction(isStory ? 'Share Story' : 'Share', () => $('#share')?.click());
+    }
+    renderSlideTray();
+    if (mediaKind === 'image') draw();
+    else if (mediaKind === 'video') syncVideoPreviewAspect();
+  };
+
+  const syncAspectUI = () => {
+    document.querySelectorAll('#aspect-strip .aspect-pill').forEach(b => {
+      b.classList.toggle('on', b.dataset.ar === aspect);
+    });
+  };
+
+  const syncVideoPreviewAspect = () => {
+    if (mediaKind !== 'video') return;
+    const arKey = activeAspect();
+    if (arKey === 'orig') {
+      vidPreview.style.aspectRatio = '';
+      vidPreview.style.objectFit = 'contain';
+    } else {
+      const r = resolveAspectRatio(vidPreview, arKey);
+      vidPreview.style.aspectRatio = String(r);
+      vidPreview.style.objectFit = 'cover';
+    }
+  };
+
+  const resetEditor = ({ goBack = false } = {}) => {
+    try { vidPreview.pause(); } catch {}
+    mediaKind = null;
+    slides = [];
+    source = null;
+    videoFile = null;
+    videoDuration = 0;
+    filter = 'normal';
+    edits = defaultEdits();
+    tags = [];
+    tagMode = false;
+    pickedMusic = null;
+    dest = 'post';
+    aspect = 'orig';
+    Object.assign(crop, { zoom: 1, x: 0.5, y: 0.5 });
+    $('#editor').hidden = true;
+    $('#picker').hidden = false;
+    $('#upload-bar').hidden = true;
+    $('#caption').value = '';
+    $('#location').value = '';
+    $('#studio-story-cf').checked = false;
+    renderMusicSlot();
+    syncAspectUI();
+    syncDestUI();
+    setTopAction(null);
+    if (goBack) {
+      const targetTab = (returnTabIdx >= 0 && returnTabIdx !== 2 && returnTabIdx <= 4) ? returnTabIdx : 0;
+      clearNavStackImmediate();
+      selectTab(targetTab, { animate: true, syncUrl: true });
+    }
+  };
+
+  const launchCameraOverlay = (fromTab = activeTabIdx) => {
+    if (fromTab !== 2) returnTabIdx = fromTab;
+    openRetrogramCamera({
+      allowVideo: true,
+      fallbackThumbUrl: latestUserPhotoUrl,
+      onCapture: async ({ file, kind, filter: camFlt, aspect: camAspect }) => {
+        if (activeTabIdx !== 2 || navStack.length > 0) {
+          clearNavStackImmediate();
+          selectTab(2, { animate: false, syncUrl: true });
+        }
+        aspect = camAspect || 'orig';
+        syncAspectUI();
+        await handlePickedFiles([file], { keepAspect: true });
+        if (camFlt && camFlt !== 'normal' && FILTERS[camFlt]) {
+          filter = camFlt;
+          if (kind === 'image' && slides[0]) {
+            slides[0].filter = camFlt;
+            activateSlide(0);
+          } else if (kind === 'video') {
+            vidPreview.style.filter = filterToCss(camFlt);
+            buildVideoFilterStrip();
+          }
+        }
+      },
+      onLibrary: () => {
+        fileInput.click();
+      },
+      onCancel: () => {
+        // Stay cleanly on the previous screen if nothing was loaded yet
+        if (!mediaKind && activeTabIdx === 2) {
+          const targetTab = (returnTabIdx >= 0 && returnTabIdx !== 2 && returnTabIdx <= 4) ? returnTabIdx : 0;
+          selectTab(targetTab, { animate: false, syncUrl: true });
+        }
+      },
+      onSystemFallback: () => camInput.click(),
+    });
+  };
+
+  newStudioCtrl = {
+    openCamera: launchCameraOverlay,
+    openLibrary: (fromTab = activeTabIdx) => {
+      if (fromTab !== 2) returnTabIdx = fromTab;
+      fileInput.click();
+    },
+    hasMedia: () => !!mediaKind,
+  };
 
   const renderMusicSlot = () => {
     const slot = $('#post-music-slot');
@@ -5046,7 +5243,7 @@ async function viewNew(t) {
 
   const renderSlideTray = () => {
     const tray = $('#slide-tray');
-    if (mediaKind !== 'image' || !slides.length) { tray.hidden = true; return; }
+    if (dest === 'story' || mediaKind !== 'image' || !slides.length) { tray.hidden = true; return; }
     tray.hidden = false;
     tray.innerHTML = slides.map((sl, i) => `
       <div class="slide-thumb ${i === activeSlide ? 'on' : ''}" data-sidx="${i}">
@@ -5095,35 +5292,79 @@ async function viewNew(t) {
   });
 
   $('#pick-lib').addEventListener('click', () => fileInput.click());
-  $('#pick-cam').addEventListener('click', () => {
-    openRetrogramCamera({
-      allowVideo: true,
-      onCapture: async ({ file, kind, filter: camFlt }) => {
-        await handlePickedFiles([file]);
-        if (camFlt && camFlt !== 'normal' && FILTERS[camFlt]) {
-          filter = camFlt;
-          if (kind === 'image' && slides[0]) {
-            slides[0].filter = camFlt;
-            activateSlide(0);
-          } else if (kind === 'video') {
-            vidPreview.style.filter = filterToCss(camFlt);
-            buildVideoFilterStrip();
-          }
-        }
-      },
-      onLibrary: () => fileInput.click(),
-      onSystemFallback: () => camInput.click(),
-    });
+  $('#pick-cam').addEventListener('click', () => launchCameraOverlay(returnTabIdx));
+  $('#studio-retake').addEventListener('click', () => launchCameraOverlay(returnTabIdx));
+  const cancelStudio = () => {
+    haptic('light');
+    resetEditor({ goBack: true });
+  };
+  $('#studio-cancel').addEventListener('click', cancelStudio);
+  $('#studio-cancel-top').addEventListener('click', cancelStudio);
+
+  $('#dest-mode').addEventListener('click', e => {
+    const b = e.target.closest('button[data-dest]');
+    if (!b || b.dataset.dest === dest) return;
+    haptic('light');
+    dest = b.dataset.dest;
+    syncDestUI();
   });
+
+  $('#aspect-strip').addEventListener('click', e => {
+    const b = e.target.closest('button[data-ar]');
+    if (!b) return;
+    haptic('light');
+    aspect = b.dataset.ar;
+    syncAspectUI();
+    if (mediaKind === 'image') { draw(); buildFilterStrip(); }
+    else if (mediaKind === 'video') syncVideoPreviewAspect();
+  });
+
+  // Save current filtered photo or video straight to native Photos app!
+  $('#save-photos').addEventListener('click', async e => {
+    if (!mediaKind) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const lbl = $('span', btn);
+    if (lbl) lbl.textContent = 'Saving…';
+    try {
+      let outBlob, filename;
+      if (mediaKind === 'video') {
+        outBlob = videoFile;
+        filename = `retrogram-${Date.now()}.mp4`;
+      } else {
+        const cv = renderFrame(source, 1080, filter, crop, edits, activeAspect());
+        outBlob = await canvasToBlob(cv, 0.92, 'image/jpeg');
+        filename = `retrogram-${Date.now()}.jpg`;
+      }
+      const res = await saveMediaToPhotos({ blob: outBlob, filename, kind: mediaKind });
+      if (res.ok) {
+        haptic('success');
+        toast(res.method === 'native' ? 'Saved to Photos!' : res.method === 'share' ? 'Saved via Share sheet!' : 'Photo downloaded!');
+      } else if (!res.cancelled) {
+        toast(res.error || 'Could not save to Photos.');
+      }
+    } catch (err) {
+      toast(err.message || 'Could not save media.');
+    } finally {
+      btn.disabled = false;
+      if (lbl) lbl.textContent = 'Save';
+    }
+  });
+
   attachAutocomplete($('#caption'), $('#cap-ac'));
 
   const draw = () => {
     if (mediaKind !== 'image' || !source) return;
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(() => {
+      const ar = activeAspect();
       const c = showingOriginal
-        ? renderSquare(source, 600, 'normal', crop, { ...defaultEdits(), rotate: edits.rotate, straighten: edits.straighten })
-        : renderSquare(source, 600, filter, crop, edits);
+        ? renderFrame(source, 600, 'normal', crop, { ...defaultEdits(), rotate: edits.rotate, straighten: edits.straighten }, ar)
+        : renderFrame(source, 600, filter, crop, edits, ar);
+      if (preview.width !== c.width || preview.height !== c.height) {
+        preview.width = c.width;
+        preview.height = c.height;
+      }
       preview.getContext('2d').drawImage(c, 0, 0);
       $('#zoom').value = crop.zoom;
       $('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
@@ -5180,14 +5421,20 @@ async function viewNew(t) {
       <button type="button" class="btn sm ${key === filter ? 'primary' : ''}" data-vfilter="${key}" style="flex:none">${f.label}</button>`).join('');
   };
 
-  const handlePickedFiles = async fileList => {
+  const handlePickedFiles = async (fileList, { keepAspect = false } = {}) => {
     const files = [...(fileList || [])].filter(Boolean);
     if (!files.length) return;
+    // Switch cleanly into the Share Studio tab if user picked directly from the camera's gallery button!
+    if (activeTabIdx !== 2 || navStack.length > 0) {
+      clearNavStackImmediate();
+      selectTab(2, { animate: false, syncUrl: true });
+    }
     const first = files[0];
     filter = 'normal';
     edits = defaultEdits();
     tags = [];
     tagMode = false;
+    if (!keepAspect) { aspect = 'orig'; syncAspectUI(); }
     wrap.classList.remove('tag-mode');
     $('#tag-hint').hidden = true;
     $('#strength-row').hidden = true;
@@ -5207,13 +5454,14 @@ async function viewNew(t) {
       $('#video-controls').hidden = false;
       $('#picker').hidden = true;
       $('#editor').hidden = false;
-      setTopAction('Share', () => $('#share')?.click());
+      syncDestUI();
       vidPreview.onloadedmetadata = () => {
         videoDuration = Math.min(15, vidPreview.duration || 15);
         if (vidPreview.duration > 15.5) toast('Clips over 15s play the first 15 seconds.');
         $('#vid-cover').max = videoDuration.toFixed(1);
         $('#vid-cover').value = 0;
         $('#vid-dur').textContent = `${videoDuration.toFixed(1)}s`;
+        syncVideoPreviewAspect();
         vidPreview.play().catch(() => {});
       };
       vidPreview.ontimeupdate = () => {
@@ -5228,7 +5476,9 @@ async function viewNew(t) {
     for (const f of imgFiles) {
       try {
         const im = await loadImage(f);
-        const thumbUrl = renderSquare(im, 120, 'normal', { zoom: 1, x: 0.5, y: 0.5 }).toDataURL('image/jpeg', 0.75);
+        const sqCv = renderSquare(im, 120, 'normal', { zoom: 1, x: 0.5, y: 0.5 });
+        const thumbUrl = sqCv.toDataURL('image/jpeg', 0.75);
+        if (loaded.length === 0) rememberLatestPhotoFromCanvas(sqCv);
         loaded.push({ source: im, filter: 'normal', edits: defaultEdits(), crop: { zoom: 1, x: 0.5, y: 0.5 }, thumbUrl });
       } catch (e) { toast(e.message); }
     }
@@ -5243,8 +5493,8 @@ async function viewNew(t) {
     $('#video-controls').hidden = true;
     $('#picker').hidden = true;
     $('#editor').hidden = false;
-    setTopAction('Share', () => $('#share')?.click());
     renderEditTags();
+    syncDestUI();
     activateSlide(0);
     if (slides.length > 1) toast(`${slides.length} photos added to carousel!`);
   };
@@ -5494,13 +5744,15 @@ async function viewNew(t) {
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = 'Optimizing…';
     $('#upload-bar').hidden = false;
+    const isStory = dest === 'story';
+    const chosenAr = activeAspect();
     try {
       let blob = null, thumbBlob = null, mediaBlobs = null, finalVideo = null;
       if (mediaKind === 'video') {
         vidPreview.pause();
-        const poster = renderVideoPoster(vidPreview, 720, filter);
+        const poster = renderVideoPoster(vidPreview, 720, filter, chosenAr);
         [blob, thumbBlob] = await Promise.all([
-          compressCanvas(poster, { maxBytes: 100 * 1024, initialQuality: 0.84 }),
+          compressCanvas(poster, { maxBytes: 110 * 1024, initialQuality: 0.84 }),
           compressCanvas(makeThumbCanvas(poster, 320), { maxBytes: 28 * 1024, initialQuality: 0.80 }),
         ]);
         btn.textContent = 'Compressing video…';
@@ -5509,30 +5761,55 @@ async function viewNew(t) {
           maxDuration: 15,
           maxBytes: 3.5 * 1024 * 1024,
           videoBitsPerSecond: 1_800_000,
+          aspect: chosenAr,
           onProgress: pct => { btn.textContent = `Compressing… ${Math.round(pct * 100)}%`; },
         });
-        btn.textContent = 'Uploading…';
+        btn.textContent = isStory ? 'Sharing Story…' : 'Uploading…';
       } else {
         saveCurrentSlide();
-        if (slides.length > 1) {
+        if (!isStory && slides.length > 1) {
           mediaBlobs = [];
           for (let idx = 0; idx < slides.length; idx++) {
             const sl = slides[idx];
-            const cv = renderSquare(sl.source, 960, sl.filter, sl.crop, sl.edits);
-            const b = await compressCanvas(cv, { maxBytes: 150 * 1024, initialQuality: 0.84 });
-            if (idx === 0) thumbBlob = await compressCanvas(makeThumbCanvas(cv, 320), { maxBytes: 28 * 1024, initialQuality: 0.80 });
+            const cv = renderFrame(sl.source, 1080, sl.filter, sl.crop, sl.edits, chosenAr);
+            const b = await compressCanvas(cv, { maxBytes: 155 * 1024, initialQuality: 0.84 });
+            if (idx === 0) {
+              rememberLatestPhotoFromCanvas(cv);
+              thumbBlob = await compressCanvas(makeThumbCanvas(cv, 320), { maxBytes: 28 * 1024, initialQuality: 0.80 });
+            }
             mediaBlobs.push({ blob: b, filter: sl.filter });
           }
           blob = mediaBlobs[0].blob;
         } else {
-          const cv = renderSquare(source, 960, filter, crop, edits);
+          const cv = renderFrame(source, isStory ? 1080 : 1080, filter, crop, edits, chosenAr);
+          rememberLatestPhotoFromCanvas(cv);
           [blob, thumbBlob] = await Promise.all([
-            compressCanvas(cv, { maxBytes: 150 * 1024, initialQuality: 0.84 }),
+            compressCanvas(cv, { maxBytes: isStory ? 145 * 1024 : 155 * 1024, initialQuality: 0.84 }),
             compressCanvas(makeThumbCanvas(cv, 320), { maxBytes: 28 * 1024, initialQuality: 0.80 }),
           ]);
         }
-        btn.textContent = 'Sharing…';
+        btn.textContent = isStory ? 'Sharing Story…' : 'Sharing…';
       }
+
+      if (isStory) {
+        await api.createStory({
+          blob,
+          videoFile: mediaKind === 'video' ? finalVideo : null,
+          durationSec: mediaKind === 'video' ? videoDuration : null,
+          caption: $('#caption').value.trim().slice(0, 160),
+          filter,
+          music: pickedMusic,
+          closeFriendsOnly: $('#studio-story-cf').checked,
+        });
+        haptic('success');
+        toast('Story shared for 24h!');
+        resetEditor({ goBack: false });
+        refreshTab(0);
+        clearNavStackImmediate();
+        selectTab(0, { animate: true, syncUrl: true });
+        return;
+      }
+
       const locVal = $('#location').value.trim();
       const id = await api.createPost({
         blob,
@@ -5549,14 +5826,15 @@ async function viewNew(t) {
       if (locVal) saveRecentLocation(locVal);
       haptic('success');
       toast('Shared!');
+      resetEditor({ goBack: false });
       refreshTab(0);
       refreshTab(4);
-      refreshTab(2);
       go(`/p/${id}`);
     } catch (err) {
       toast(err.message);
       $('#upload-bar').hidden = true;
-      btn.disabled = false; btn.textContent = 'Share';
+      btn.disabled = false;
+      btn.textContent = isStory ? 'Share to Story' : 'Share Post';
     }
   });
 }
@@ -6304,12 +6582,18 @@ async function viewSignup(t) {
   $view.addEventListener('touchend', endGlobalSwipe, { passive: true });
   $view.addEventListener('touchcancel', endGlobalSwipe, { passive: true });
 
-  // Zero-reload bottom tab bar clicks! Tapping active tab smoothly scrolls to top!
+  // Zero-reload bottom tab bar clicks! Tapping Camera tab launches Retrogram Camera immediately!
   document.querySelectorAll('.tabbar a').forEach((a, idx) => a.addEventListener('click', e => {
     e.preventDefault();
     haptic('light');
     if (idx === 3) $('#activity-pill').hidden = true;
     if (!api.currentUser()) return;
+    if (idx === 2) {
+      if (newStudioCtrl && !newStudioCtrl.hasMedia()) {
+        newStudioCtrl.openCamera(activeTabIdx);
+        return;
+      }
+    }
     if (navStack.length === 0 && activeTabIdx === idx) {
       const sc = tabStates[idx]?.el;
       if (sc && sc.scrollTop > 20) sc.scrollTo({ top: 0, behavior: 'smooth' });

@@ -30,12 +30,14 @@ export function extractHashtags(text = '') {
   return [...new Set(matches.map(m => m.trim().slice(1).toLowerCase()))].slice(0, 30);
 }
 
-async function shrink(blob, size) {
+async function shrink(blob, maxEdge) {
   const bmp = await createImageBitmap(blob);
+  const scale = Math.min(1, maxEdge / Math.max(bmp.width || 1, bmp.height || 1));
   const c = document.createElement('canvas');
-  c.width = c.height = size;
-  c.getContext('2d').drawImage(bmp, 0, 0, size, size);
-  return c.toDataURL('image/jpeg', 0.8);
+  c.width = Math.max(120, Math.round((bmp.width || maxEdge) * scale));
+  c.height = Math.max(120, Math.round((bmp.height || maxEdge) * scale));
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.82);
 }
 
 function art(seed, size = 480) {
@@ -624,9 +626,22 @@ export const api = {
     }
     return [...grouped.values()].sort((a, b) => (a.user.id === me.id ? -1 : b.user.id === me.id ? 1 : (b.hasUnseen - a.hasUnseen)));
   },
-  async createStory({ blob, caption = '', filter = 'normal', music = null, closeFriendsOnly = false }) {
+  async createStory({ blob, videoFile = null, durationSec = null, caption = '', filter = 'normal', music = null, closeFriendsOnly = false }) {
     requireMe();
-    const s = { id: uid(), user_id: me.id, image_url: await shrink(blob, 640), caption: caption || null, filter, music, close_friends_only: !!closeFriendsOnly, expires_at: ahead(24), created_at: new Date().toISOString() };
+    const s = {
+      id: uid(),
+      user_id: me.id,
+      image_url: await shrink(blob, 640),
+      media_type: videoFile ? 'video' : 'image',
+      video_url: videoFile ? URL.createObjectURL(videoFile) : null,
+      duration_sec: videoFile ? (durationSec || 15) : null,
+      caption: caption || null,
+      filter,
+      music,
+      close_friends_only: !!closeFriendsOnly,
+      expires_at: ahead(24),
+      created_at: new Date().toISOString(),
+    };
     db.stories.push(s); save(); return s;
   },
   async deleteStory(id) { requireMe(); db.stories = db.stories.filter(s => !(s.id === id && s.user_id === me.id)); save(); },

@@ -578,10 +578,21 @@ body.kb-open .comment-dock { bottom: 0; }
 .ago svg { width: 12px; height: 12px; fill: currentColor; opacity: .7; flex: none; }
 
 .post-img {
-  position: relative; aspect-ratio: 1; background: #111;
+  position: relative; background: #111;
   touch-action: manipulation; user-select: none; overflow: hidden;
 }
-.post-img img, .post-img video { width: 100%; height: 100%; object-fit: cover; -webkit-user-drag: none; }
+.post-img.carousel-img { aspect-ratio: var(--post-ar, 1); max-height: 78vh; }
+.post-img > img {
+  width: 100%; height: auto; max-height: 78vh; display: block;
+  object-fit: cover; -webkit-user-drag: none;
+}
+.post-img > video {
+  width: 100%; height: auto; max-height: 78vh; display: block;
+  object-fit: contain; background: #0d0a08; -webkit-user-drag: none;
+}
+.post-img.carousel-img .carousel-slide img {
+  width: 100%; height: 100%; object-fit: cover; -webkit-user-drag: none;
+}
 .burst {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   opacity: 0; pointer-events: none; z-index: 4;
@@ -1112,10 +1123,69 @@ body.kb-open .comment-dock { bottom: 0; }
   width: 76px; height: 76px;
   filter: drop-shadow(var(--emboss)) drop-shadow(0 -1px 0 rgba(0,0,0,.3));
 }
-.crop-wrap { position: relative; background: #111; touch-action: none; cursor: grab; overflow: hidden; }
+.crop-wrap {
+  position: relative; background: #111; touch-action: none; cursor: grab; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  max-height: 62vh;
+}
 .crop-wrap:active { cursor: grabbing; }
 .crop-wrap.tag-mode { cursor: crosshair; }
-#preview, #vid-preview { width: 100%; height: auto; aspect-ratio: 1; display: block; object-fit: cover; }
+#preview {
+  width: 100%; height: auto; max-height: 62vh; max-width: 100%;
+  display: block; object-fit: contain;
+}
+#vid-preview {
+  width: 100%; height: auto; max-height: 62vh;
+  display: block; object-fit: cover;
+}
+.studio-dest-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; background: var(--card); border-bottom: 1px solid var(--line);
+}
+.studio-dest-bar .segmented { flex: 1; max-width: 196px; }
+.studio-cancel-top {
+  padding: 6px 10px; border-radius: 7px; font-size: 12px; font-weight: 700;
+  background: transparent; border: 1px solid var(--line); color: var(--muted);
+  white-space: nowrap;
+}
+.studio-cancel-top:active { transform: scale(.96); }
+.studio-save-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 700;
+  background: linear-gradient(var(--btn-hi), var(--btn-lo));
+  border: 1px solid var(--btn-border); color: var(--btn-text);
+  text-shadow: var(--btn-text-shadow); box-shadow: var(--btn-inner);
+  white-space: nowrap;
+}
+.studio-save-btn svg { width: 14px; height: 14px; display: block; flex: none; }
+.studio-save-btn:active { transform: scale(.96); }
+.aspect-strip {
+  display: flex; align-items: center; gap: 6px; overflow-x: auto;
+  padding: 8px 12px; background: var(--card); border-bottom: 1px solid var(--line-soft);
+  scrollbar-width: none;
+}
+.aspect-strip::-webkit-scrollbar { display: none; }
+.aspect-strip-lbl {
+  font-size: 11px; font-weight: 700; color: var(--muted); flex: none; margin-right: 2px;
+}
+.aspect-pill {
+  flex: none; padding: 5px 10px; border-radius: 14px;
+  border: 1px solid var(--line); background: var(--paper); color: var(--text);
+  font-size: 11.5px; font-weight: 700; transition: background .14s, border-color .14s, color .14s;
+}
+.aspect-pill.on {
+  border-color: var(--pri-border);
+  background: linear-gradient(var(--pri-hi), var(--pri-lo));
+  color: var(--pri-text);
+  text-shadow: var(--pri-text-shadow);
+}
+.studio-actions-row {
+  display: flex; gap: 8px; padding: 10px 12px 18px; flex-wrap: wrap; align-items: center;
+}
+.studio-actions-row .btn.primary { flex: 1; min-width: 140px; }
+.sv-stage video {
+  width: 100%; height: 100%; object-fit: contain; display: block; background: #000;
+}
 .crop-grid {
   position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .2s;
   background:

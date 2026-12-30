@@ -213,68 +213,117 @@ export async function loadImage(file) {
   });
 }
 
-// Crops to a square, resizes, rotates/straightens, applies filter + edits + optional print frame.
-export function cropRect(source, crop = {}) {
-  const { zoom = 1, x = 0.5, y = 0.5 } = crop;
-  const sw = source.width || source.videoWidth, sh = source.height || source.videoHeight;
-  const s = Math.min(sw, sh) / zoom;
-  const sx = Math.min(Math.max(x * sw - s / 2, 0), sw - s);
-  const sy = Math.min(Math.max(y * sh - s / 2, 0), sh - s);
-  return { sx, sy, s };
+// Supported post aspect ratios ('orig' keeps natural photo/video ratio; grids always stay 1:1 square)
+export const ASPECT_PRESETS = [
+  { key: 'orig', label: 'Original' },
+  { key: '1:1',  label: '1:1',  ratio: 1 },
+  { key: '4:5',  label: '4:5',  ratio: 4 / 5 },
+  { key: '3:4',  label: '3:4',  ratio: 3 / 4 },
+  { key: '4:3',  label: '4:3',  ratio: 4 / 3 },
+  { key: '16:9', label: '16:9', ratio: 16 / 9 },
+  { key: '9:16', label: '9:16', ratio: 9 / 16 },
+];
+
+export function resolveAspectRatio(source, aspect = '1:1', rotate = 0) {
+  if (typeof aspect === 'number' && isFinite(aspect) && aspect > 0) {
+    return Math.max(0.5625, Math.min(2.1, aspect));
+  }
+  const found = ASPECT_PRESETS.find(a => a.key === aspect);
+  if (found && found.ratio) return found.ratio;
+  const sw = source?.width || source?.videoWidth || 1;
+  const sh = source?.height || source?.videoHeight || 1;
+  const swapped = ((rotate || 0) % 180) !== 0;
+  const nat = swapped ? (sh / sw) : (sw / sh);
+  return Math.max(0.5625, Math.min(2.1, nat));
 }
 
-export function renderSquare(source, size, filterName = 'normal', crop = {}, edits = null) {
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  const ctx = c.getContext('2d', { willReadFrequently: true });
+// Crops to ANY target aspect ratio, resizes, rotates/straightens, applies filter + edits + optional print frame.
+export function cropRect(source, crop = {}, targetAspect = 1) {
+  const { zoom = 1, x = 0.5, y = 0.5 } = crop;
+  const sw = source.width || source.videoWidth || 1;
+  const sh = source.height || source.videoHeight || 1;
+  const srcRatio = sw / sh;
+  let cw, ch;
+  if (srcRatio > targetAspect) {
+    ch = sh / zoom;
+    cw = ch * targetAspect;
+  } else {
+    cw = sw / zoom;
+    ch = cw / targetAspect;
+  }
+  cw = Math.min(sw, cw);
+  ch = Math.min(sh, ch);
+  const sx = Math.min(Math.max(x * sw - cw / 2, 0), sw - cw);
+  const sy = Math.min(Math.max(y * sh - ch / 2, 0), sh - ch);
+  return { sx, sy, sw: cw, sh: ch, s: Math.min(cw, ch) };
+}
+
+export function renderFrame(source, maxEdge = 960, filterName = 'normal', crop = {}, edits = null, aspect = '1:1') {
   const e = edits || defaultEdits();
-  const { sx, sy, s } = cropRect(source, crop);
+  const ratio = resolveAspectRatio(source, aspect, e.rotate || 0);
+  const outW = ratio >= 1 ? Math.round(maxEdge) : Math.max(240, Math.round(maxEdge * ratio));
+  const outH = ratio >= 1 ? Math.max(240, Math.round(maxEdge / ratio)) : Math.round(maxEdge);
+
+  const c = document.createElement('canvas');
+  c.width = outW;
+  c.height = outH;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
+
+  const rot90 = ((e.rotate || 0) % 180) !== 0;
+  const srcTargetRatio = rot90 ? (1 / ratio) : ratio;
+  const { sx, sy, sw, sh } = cropRect(source, crop, srcTargetRatio);
 
   const rotDeg = ((e.rotate || 0) + (e.straighten || 0)) * Math.PI / 180;
   const strRad = Math.abs((e.straighten || 0) * Math.PI / 180);
-  // Scale slightly when straightening so corners never show blank gaps
   const coverScale = Math.cos(strRad) + Math.sin(strRad);
 
+  const drawSubject = (dw, dh) => {
+    ctx.translate(outW / 2, outH / 2);
+    if (rotDeg) ctx.rotate(rotDeg);
+    if (coverScale > 1.001) ctx.scale(coverScale, coverScale);
+    const drawW = rot90 ? dh : dw;
+    const drawH = rot90 ? dw : dh;
+    ctx.drawImage(source, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+  };
+
   if (e.frame) {
-    const pad = Math.round(size * 0.042);
-    const inner = size - pad * 2;
+    const pad = Math.round(Math.min(outW, outH) * 0.042);
+    const innerW = outW - pad * 2;
+    const innerH = outH - pad * 2;
     ctx.fillStyle = '#fffaf2';
-    ctx.fillRect(0, 0, size, size);
+    ctx.fillRect(0, 0, outW, outH);
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(pad, pad, inner, inner);
+    ctx.rect(pad, pad, innerW, innerH);
     ctx.clip();
-    ctx.translate(size / 2, size / 2);
-    if (rotDeg) ctx.rotate(rotDeg);
-    if (coverScale > 1.001) ctx.scale(coverScale, coverScale);
-    ctx.drawImage(source, sx, sy, s, s, -inner / 2, -inner / 2, inner, inner);
+    drawSubject(innerW, innerH);
     ctx.restore();
 
-    applyFilter(ctx, size, size, filterName, { ...e, frame: false });
+    applyFilter(ctx, outW, outH, filterName, { ...e, frame: false });
 
-    // Re-stamp crisp cream print border on top so filter/vignette doesn't muddy the frame
     ctx.fillStyle = '#fffaf2';
-    ctx.fillRect(0, 0, size, pad);
-    ctx.fillRect(0, size - pad, size, pad);
-    ctx.fillRect(0, 0, pad, size);
-    ctx.fillRect(size - pad, 0, pad, size);
+    ctx.fillRect(0, 0, outW, pad);
+    ctx.fillRect(0, outH - pad, outW, pad);
+    ctx.fillRect(0, 0, pad, outH);
+    ctx.fillRect(outW - pad, 0, pad, outH);
     ctx.strokeStyle = 'rgba(59, 42, 31, 0.14)';
-    ctx.lineWidth = Math.max(1, Math.round(size * 0.002));
-    ctx.strokeRect(pad - 0.5, pad - 0.5, inner + 1, inner + 1);
+    ctx.lineWidth = Math.max(1, Math.round(Math.min(outW, outH) * 0.002));
+    ctx.strokeRect(pad - 0.5, pad - 0.5, innerW + 1, innerH + 1);
     return c;
   }
 
   ctx.save();
-  ctx.translate(size / 2, size / 2);
-  if (rotDeg) ctx.rotate(rotDeg);
-  if (coverScale > 1.001) ctx.scale(coverScale, coverScale);
-  ctx.drawImage(source, sx, sy, s, s, -size / 2, -size / 2, size, size);
+  drawSubject(outW, outH);
   ctx.restore();
 
-  applyFilter(ctx, size, size, filterName, e);
+  applyFilter(ctx, outW, outH, filterName, e);
   return c;
+}
+
+export function renderSquare(source, size, filterName = 'normal', crop = {}, edits = null) {
+  return renderFrame(source, size, filterName, crop, edits, '1:1');
 }
 
 export function canvasToBlob(canvas, quality = 0.88, mime = 'image/jpeg') {
@@ -321,24 +370,29 @@ export async function compressCanvas(canvas, {
   return blob;
 }
 
-// Fast high-quality square thumbnail generator straight from an already-filtered canvas (0ms extra filter cost).
+// Fast high-quality SQUARE 1:1 center-cropped thumbnail generator from any aspect-ratio canvas (keeps all grids square!).
 export function makeThumbCanvas(sourceCanvas, size = 320) {
+  const sw = sourceCanvas.width || size;
+  const sh = sourceCanvas.height || size;
+  const side = Math.min(sw, sh);
+  const sx = (sw - side) / 2;
+  const sy = (sh - side) / 2;
   const c = document.createElement('canvas');
   c.width = c.height = size;
   const ctx = c.getContext('2d');
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(sourceCanvas, 0, 0, size, size);
+  ctx.drawImage(sourceCanvas, sx, sy, side, side, 0, 0, size, size);
   return c;
 }
 
-// Client-side square 720p video compression via Canvas + MediaRecorder (with audio preservation & safe fallback).
-// Turns huge 25-50 MB 4K iPhone clips into crisp ~2-3.5 MB 720x720 30fps MP4/WebM clips.
+// Client-side 720p video compression via Canvas + MediaRecorder (honors chosen aspect ratio + audio preservation & safe fallback).
 export async function compressVideo(file, {
   maxSize = 720,
   maxDuration = 15,
   maxBytes = 3.5 * 1024 * 1024,
   videoBitsPerSecond = 1_800_000,
+  aspect = 'orig',
   onProgress = null,
 } = {}) {
   if (!file || typeof MediaRecorder !== 'function' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
@@ -360,8 +414,12 @@ export async function compressVideo(file, {
       setTimeout(() => rej(new Error('video metadata timeout')), 8000);
     });
     const dur = Math.min(maxDuration, isFinite(vid.duration) && vid.duration > 0 ? vid.duration : maxDuration);
-    if (file.size <= maxBytes && (vid.duration || 0) <= maxDuration + 0.4) {
-      return file; // Already compact & within 15s limit!
+    const vw = vid.videoWidth || 720, vh = vid.videoHeight || 720;
+    const natRatio = vw / vh;
+    const targetRatio = resolveAspectRatio(vid, aspect);
+    const needsCrop = aspect !== 'orig' && Math.abs(natRatio - targetRatio) > 0.04;
+    if (!needsCrop && file.size <= maxBytes && (vid.duration || 0) <= maxDuration + 0.4) {
+      return file; // Already compact, right aspect ratio & within 15s limit!
     }
 
     const candidates = [
@@ -374,12 +432,13 @@ export async function compressVideo(file, {
     const mimeType = candidates.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch { return false; } });
     if (!mimeType) return file;
 
-    const vw = vid.videoWidth || 720, vh = vid.videoHeight || 720;
-    const cropS = Math.min(vw, vh);
-    const sx = (vw - cropS) / 2, sy = (vh - cropS) / 2;
-    const outSize = Math.min(maxSize, cropS);
+    const { sx, sy, sw: cropW, sh: cropH } = cropRect(vid, { zoom: 1, x: 0.5, y: 0.5 }, targetRatio);
+    const scale = Math.min(1, maxSize / Math.max(cropW, cropH));
+    const outW = Math.max(240, Math.round((cropW * scale) / 2) * 2);
+    const outH = Math.max(240, Math.round((cropH * scale) / 2) * 2);
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = outSize;
+    canvas.width = outW;
+    canvas.height = outH;
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
@@ -437,7 +496,7 @@ export async function compressVideo(file, {
 
     const drawFrame = () => {
       if (vid.paused || vid.ended) return;
-      ctx.drawImage(vid, sx, sy, cropS, cropS, 0, 0, outSize, outSize);
+      ctx.drawImage(vid, sx, sy, cropW, cropH, 0, 0, outW, outH);
       if (onProgress && dur > 0) onProgress(Math.min(0.98, vid.currentTime / dur));
       if (vid.currentTime >= dur) {
         vid.pause();
@@ -475,7 +534,7 @@ export async function compressVideo(file, {
     const cleanMime = mimeType.split(';')[0];
     const ext = cleanMime === 'video/webm' ? 'webm' : 'mp4';
     const outBlob = new Blob(chunks, { type: cleanMime });
-    if (outBlob.size > 4096 && outBlob.size < file.size) {
+    if (outBlob.size > 4096 && (needsCrop || outBlob.size < file.size)) {
       if (onProgress) onProgress(1);
       return new File([outBlob], `video.${ext}`, { type: cleanMime });
     }
@@ -503,16 +562,18 @@ export function filterToCss(name = 'normal') {
   return parts.length ? parts.join(' ') : 'none';
 }
 
-// Captures a square JPEG poster frame from a <video> at its current time.
-export function renderVideoPoster(videoEl, size = 720, filterName = 'normal') {
-  const vw = videoEl.videoWidth || 640, vh = videoEl.videoHeight || 640;
-  const s = Math.min(vw, vh);
-  const sx = (vw - s) / 2, sy = (vh - s) / 2;
+// Captures a poster frame from a <video> at its current time matching chosen aspect ratio.
+export function renderVideoPoster(videoEl, maxEdge = 720, filterName = 'normal', aspect = 'orig') {
+  const ratio = resolveAspectRatio(videoEl, aspect);
+  const { sx, sy, sw, sh } = cropRect(videoEl, { zoom: 1, x: 0.5, y: 0.5 }, ratio);
+  const outW = ratio >= 1 ? Math.round(maxEdge) : Math.max(240, Math.round(maxEdge * ratio));
+  const outH = ratio >= 1 ? Math.max(240, Math.round(maxEdge / ratio)) : Math.round(maxEdge);
   const c = document.createElement('canvas');
-  c.width = c.height = size;
+  c.width = outW;
+  c.height = outH;
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(videoEl, sx, sy, s, s, 0, 0, size, size);
-  applyFilter(ctx, size, size, filterName);
+  ctx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, outW, outH);
+  applyFilter(ctx, outW, outH, filterName);
   return c;
 }

@@ -892,7 +892,7 @@ export const api = {
     const nowIso = new Date().toISOString();
     const [storiesRes, viewsRes] = await Promise.all([
       sb.from('stories')
-        .select(`id, user_id, image_url, caption, filter, music, close_friends_only, expires_at, created_at,
+        .select(`id, user_id, image_url, media_type, video_url, duration_sec, caption, filter, music, close_friends_only, expires_at, created_at,
                  user:profiles!stories_user_id_fkey(${USER_COLS})`)
         .in('user_id', ids).gt('expires_at', nowIso)
         .order('created_at', { ascending: true }).limit(150),
@@ -916,24 +916,40 @@ export const api = {
     return list;
   },
 
-  async createStory({ blob, caption = '', filter = 'normal', music = null, closeFriendsOnly = false }) {
+  async createStory({ blob, videoFile = null, durationSec = null, caption = '', filter = 'normal', music = null, closeFriendsOnly = false }) {
     requireMe();
     const up = await uploadMedia(blob, `story-${crypto.randomUUID()}.${imgExt(blob)}`, imgMime(blob));
+    let vidUp = null;
+    if (videoFile) {
+      const cleanType = (videoFile.type || 'video/mp4').split(';')[0];
+      const ext = cleanType.includes('webm') ? 'webm' : cleanType.includes('quicktime') ? 'mov' : 'mp4';
+      vidUp = await uploadMedia(videoFile, `story-vid-${crypto.randomUUID()}.${ext}`, cleanType);
+    }
     return chk(await sb.from('stories')
       .insert({
-        user_id: me.id, image_url: up.url, image_path: up.path,
-        caption: caption || null, filter, music: music || null, close_friends_only: !!closeFriendsOnly,
+        user_id: me.id,
+        image_url: up.url,
+        image_path: up.path,
+        media_type: vidUp ? 'video' : 'image',
+        video_url: vidUp?.url || null,
+        video_path: vidUp?.path || null,
+        duration_sec: vidUp ? (durationSec || 15) : null,
+        caption: caption || null,
+        filter,
+        music: music || null,
+        close_friends_only: !!closeFriendsOnly,
       })
-      .select(`id, user_id, image_url, caption, filter, music, close_friends_only, expires_at, created_at`)
+      .select(`id, user_id, image_url, media_type, video_url, duration_sec, caption, filter, music, close_friends_only, expires_at, created_at`)
       .single());
   },
 
   async deleteStory(id) {
     requireMe();
-    const row = chk(await sb.from('stories').select('image_path').eq('id', id).eq('user_id', me.id).maybeSingle());
+    const row = chk(await sb.from('stories').select('image_path, video_path').eq('id', id).eq('user_id', me.id).maybeSingle());
     if (!row) return;
     chk(await sb.from('stories').delete().eq('id', id));
-    if (row.image_path) await sb.storage.from(BUCKET).remove([row.image_path]);
+    const paths = [row.image_path, row.video_path].filter(Boolean);
+    if (paths.length) await sb.storage.from(BUCKET).remove(paths);
   },
 
   async markStoryViewed(storyId) {
