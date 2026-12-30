@@ -1,10 +1,10 @@
-import { api, DEMO } from './api.js?v=25';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=25';
+import { api, DEMO } from './api.js?v=26';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=26';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, cropRect,
   filterToCss, renderVideoPoster,
-} from './filters.js?v=25';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=25';
+} from './filters.js?v=26';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=26';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -1459,7 +1459,7 @@ function openCreateStoryModal(onCreated) {
   });
 }
 
-function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highlightId = null, onChange = null } = {}) {
+function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highlightId = null, sourceEl = null, onChange = null } = {}) {
   if (!groups.length) return;
   stopAllMusic();
   const me = api.currentUser();
@@ -1475,29 +1475,119 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
   root.className = 'story-viewer';
   document.body.appendChild(root);
 
-  let timer = 0, paused = false, remainingMs = 5500, startedAt = 0, closing = false;
+  let timer = 0, paused = false, remainingMs = 5500, startedAt = 0, closing = false, didOpenAnim = false;
+
+  const findTargetCircle = () => {
+    const curGroup = groups[gIdx];
+    let el = null;
+    if (isHighlight && highlightId != null) {
+      const safeId = String(highlightId).replace(/["\\]/g, '\\$&');
+      el = document.querySelector(`.hl-item[data-hl-id="${safeId}"] .hl-circle`) || sourceEl;
+    } else if (curGroup?.user?.id) {
+      const safeUid = String(curGroup.user.id).replace(/["\\]/g, '\\$&');
+      el = document.querySelector(`.story-item[data-story-uid="${safeUid}"] .story-ring`) || sourceEl;
+    } else {
+      el = sourceEl;
+    }
+    if (!el || !el.isConnected) return null;
+    // If user advanced to a circle scrolled horizontally in the tray, bring it smoothly into view first
+    if (el.closest('.stories-tray, .highlights-tray')) {
+      try { el.scrollIntoView({ behavior: 'instant', inline: 'center', block: 'nearest' }); } catch {}
+    }
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth || 402, vh = window.innerHeight || 874;
+    if (rect.width < 12 || rect.height < 12 || rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) {
+      return null;
+    }
+    return { el, rect };
+  };
+
+  const circleGeom = rect => {
+    const W = root.clientWidth || window.innerWidth || 402;
+    const H = root.clientHeight || window.innerHeight || 874;
+    const cropV = Math.max(0, (H - W) / 2);
+    const cropH = Math.max(0, (W - H) / 2);
+    const diameter = Math.min(W, H);
+    const circleSize = Math.max(24, Math.min(rect.width, rect.height) - 4);
+    const s = Math.max(0.08, circleSize / diameter);
+    const tx = (rect.left + rect.width / 2) - (W / 2);
+    const ty = (rect.top + rect.height / 2) - (H / 2);
+    const circleClip = `inset(${Math.round(cropV)}px ${Math.round(cropH)}px ${Math.round(cropV)}px ${Math.round(cropH)}px round ${Math.round(diameter / 2)}px)`;
+    return { tx, ty, s, circleClip };
+  };
+
+  const syncSeenRing = () => {
+    if (isHighlight) return;
+    groups.forEach(g => {
+      if (!g?.user?.id || (me && g.user.id === me.id)) return;
+      const allSeen = g.stories?.length && g.stories.every(st => st.seen);
+      if (allSeen) {
+        g.hasUnseen = false;
+        const safeUid = String(g.user.id).replace(/["\\]/g, '\\$&');
+        const ring = document.querySelector(`.story-item[data-story-uid="${safeUid}"] .story-ring`);
+        ring?.classList.remove('unseen');
+      }
+    });
+  };
+
   const close = () => {
     if (closing) return;
     closing = true;
     clearTimeout(timer);
     stopAllMusic();
+    syncSeenRing();
     root.remove();
   };
-  const dismissAnimated = (tx = 0) => {
+
+  const dismissToCircle = (curRadius = 0) => {
     if (closing) return;
     closing = true;
     clearTimeout(timer);
     stopAllMusic();
+    root.classList.add('closing');
     const card = $('#sv-card', root);
-    root.style.transition = 'background .22s ease';
+    const target = findTargetCircle();
+
+    if (card && target) {
+      const { tx, ty, s, circleClip } = circleGeom(target.rect);
+      const startClip = `inset(0px 0px 0px 0px round ${Math.max(0, Math.round(curRadius))}px)`;
+      // Hand off seamlessly from current dragged position/radius to GPU clip-path morph
+      card.style.transition = 'none';
+      card.style.borderRadius = '0px';
+      card.style.clipPath = startClip;
+      card.style.webkitClipPath = startClip;
+      void card.offsetWidth;
+
+      root.style.transition = 'background .28s cubic-bezier(.32, .72, 0, 1)';
+      root.style.background = 'rgba(10, 9, 8, 0)';
+      card.style.transition = 'transform .32s cubic-bezier(.32, .72, 0, 1), clip-path .32s cubic-bezier(.32, .72, 0, 1), -webkit-clip-path .32s cubic-bezier(.32, .72, 0, 1), opacity .1s ease .22s';
+      card.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${s.toFixed(4)})`;
+      card.style.clipPath = circleClip;
+      card.style.webkitClipPath = circleClip;
+      card.style.opacity = '0';
+
+      setTimeout(() => {
+        syncSeenRing();
+        target.el.classList.remove('sv-land');
+        void target.el.offsetWidth;
+        target.el.classList.add('sv-land');
+        setTimeout(() => target.el.classList.remove('sv-land'), 280);
+      }, 240);
+      setTimeout(() => root.remove(), 340);
+      return;
+    }
+
+    // Fallback when circle is scrolled off-screen: shrink smoothly upward (never drops to bottom)
+    root.style.transition = 'background .24s ease';
     root.style.background = 'rgba(10, 9, 8, 0)';
     if (card) {
-      card.style.transition = 'transform .22s cubic-bezier(.32, .72, 0, 1), border-radius .22s ease, opacity .2s ease';
-      card.style.transform = `translate3d(${Math.round(tx)}px, 52%, 0) scale(0.44)`;
-      card.style.borderRadius = '36px';
+      card.style.transition = 'transform .26s cubic-bezier(.32, .72, 0, 1), border-radius .24s ease, opacity .2s ease';
+      card.style.transform = 'translate3d(0, -28%, 0) scale(0.24)';
+      card.style.borderRadius = '50%';
       card.style.opacity = '0';
     }
-    setTimeout(() => root.remove(), 210);
+    syncSeenRing();
+    setTimeout(() => root.remove(), 260);
   };
 
   const pauseStory = (hideChrome = false) => {
@@ -1524,7 +1614,7 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     if (dir > 0) {
       if (sIdx + 1 < g.stories.length) { sIdx++; render(); }
       else if (gIdx + 1 < groups.length) { gIdx++; sIdx = 0; render(); }
-      else close();
+      else dismissToCircle(0);
     } else {
       if (sIdx > 0) { sIdx--; render(); }
       else if (gIdx > 0) { gIdx--; sIdx = Math.max(0, groups[gIdx].stories.length - 1); render(); }
@@ -1619,15 +1709,47 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
       $('#svv-ok', mcard).addEventListener('click', closeModal);
     };
 
-    $('#sv-close', root).addEventListener('click', () => dismissAnimated(0));
+    $('#sv-close', root).addEventListener('click', () => dismissToCircle(0));
     $('#sv-prof', root).addEventListener('click', close);
 
-    // Instagram-style Story gestures:
-    // - Swipe DOWN anywhere on card/stage to shrink with rounded corners over Home feed and dismiss
-    // - Swipe UP on your own story to open "Seen by"
-    // - Swipe LEFT/RIGHT to jump between friends' stories
-    // - Press & hold to pause & hide chrome; tap left/right edges to step stories
+    // Symmetrical Instagram-style expand-from-circle on initial open
     const svCard = $('#sv-card', root);
+    if (!didOpenAnim) {
+      didOpenAnim = true;
+      const origin = findTargetCircle();
+      if (origin) {
+        const { tx, ty, s, circleClip } = circleGeom(origin.rect);
+        root.style.transition = 'none';
+        root.style.background = 'rgba(10, 9, 8, 0)';
+        svCard.style.transition = 'none';
+        svCard.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${s.toFixed(4)})`;
+        svCard.style.clipPath = circleClip;
+        svCard.style.webkitClipPath = circleClip;
+        svCard.style.opacity = '0.35';
+        void svCard.offsetWidth;
+        root.style.transition = 'background .26s cubic-bezier(.22, 1, .36, 1)';
+        root.style.background = 'rgba(10, 9, 8, 1)';
+        svCard.style.transition = 'transform .28s cubic-bezier(.22, 1, .36, 1), clip-path .28s cubic-bezier(.22, 1, .36, 1), -webkit-clip-path .28s cubic-bezier(.22, 1, .36, 1), opacity .16s ease';
+        svCard.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        svCard.style.clipPath = 'inset(0px 0px 0px 0px round 0px)';
+        svCard.style.webkitClipPath = 'inset(0px 0px 0px 0px round 0px)';
+        svCard.style.opacity = '1';
+        setTimeout(() => {
+          if (!closing && svCard.isConnected) {
+            svCard.style.clipPath = '';
+            svCard.style.webkitClipPath = '';
+            svCard.style.transform = '';
+            svCard.style.opacity = '';
+          }
+        }, 300);
+      }
+    }
+
+    // Instagram-style Story gestures:
+    // - Swipe DOWN anywhere on card/stage to shrink with rounded corners and fly straight back to its circle
+    // - Swipe UP on your own story to open "Seen by"
+    // - Swipe LEFT/RIGHT to jump between friends' stories (swiping past last flies back to its circle)
+    // - Press & hold to pause & hide chrome; tap left/right edges to step stories
     const stage = $('.sv-stage', root);
     let sx = 0, sy = 0, dx = 0, dy = 0, t0 = 0, holdT = 0;
     let axis = null, didHold = false, lastTouchEnd = 0, touchActive = false;
@@ -1702,7 +1824,8 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
         const vy = dy / dt;
         if (dy > 95 || (vy > 0.52 && dy > 40)) {
           haptic('light');
-          dismissAnimated(dx * 0.25);
+          const curRadius = Math.min(34, Math.round(Math.max(0, dy) * 0.18));
+          dismissToCircle(curRadius);
         } else {
           springBack();
           resumeStory();
@@ -1724,7 +1847,7 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
         if (Math.abs(dx) > 56 || (vx > 0.5 && Math.abs(dx) > 28)) {
           if (dx < 0) {
             if (gIdx + 1 < groups.length) { gIdx++; sIdx = 0; render(); }
-            else dismissAnimated(-40);
+            else dismissToCircle(Math.min(20, Math.round(Math.abs(dx) * 0.1)));
           } else {
             if (gIdx > 0) { gIdx--; sIdx = 0; render(); }
             else { springBack(); resumeStory(); }
@@ -3087,7 +3210,7 @@ async function viewFeed(ctx) {
     const myRingCls = myGroup ? (myGroup.hasCloseFriends ? 'cf' : 'unseen') : '';
 
     return `<div class="stories-tray" id="stories-tray">
-      <button type="button" class="story-item mine" data-story-mine="1">
+      <button type="button" class="story-item mine" data-story-mine="1" data-story-uid="${esc(me.id)}">
         <div class="story-ring ${myRingCls}">
           <img ${csrcAttr(me.avatar_url || DEFAULT_AVATAR)} decoding="async" alt="">
           <span class="story-plus" data-add-story="1" aria-label="Add to story">${ICON.plus}</span>
@@ -3097,7 +3220,7 @@ async function viewFeed(ctx) {
       ${others.map(g => {
         const gIdx = storyGroups.indexOf(g);
         const cls = g.hasCloseFriends ? 'cf' : g.hasUnseen ? 'unseen' : '';
-        return `<button type="button" class="story-item" data-story-idx="${gIdx}">
+        return `<button type="button" class="story-item" data-story-idx="${gIdx}" data-story-uid="${esc(g.user.id)}">
           <div class="story-ring ${cls}">
             <img ${csrcAttr(g.user.avatar_url || DEFAULT_AVATAR)} decoding="async" alt="">
           </div>
@@ -3150,15 +3273,16 @@ async function viewFeed(ctx) {
         openCreateStoryModal(refreshStories);
         return;
       }
-      if (e.target.closest('[data-story-mine]')) {
+      const mineBtn = e.target.closest('[data-story-mine]');
+      if (mineBtn) {
         const idx = storyGroups.findIndex(g => g.user.id === me.id);
-        if (idx >= 0) openStoryViewer(storyGroups, idx, { onChange: refreshStories });
+        if (idx >= 0) openStoryViewer(storyGroups, idx, { sourceEl: $('.story-ring', mineBtn), onChange: refreshStories });
         else openCreateStoryModal(refreshStories);
         return;
       }
       const btn = e.target.closest('[data-story-idx]');
       if (btn) {
-        openStoryViewer(storyGroups, +btn.dataset.storyIdx, { onChange: refreshStories });
+        openStoryViewer(storyGroups, +btn.dataset.storyIdx, { sourceEl: $('.story-ring', btn), onChange: refreshStories });
       }
     });
 
@@ -3480,7 +3604,7 @@ async function viewProfile(ctx, username) {
     <div class="highlights-tray" id="hl-tray">
       ${mine ? `<button type="button" class="hl-item" id="hl-add"><div class="hl-circle">+</div><span>New</span></button>` : ''}
       ${highlights.map((h, i) => `
-        <button type="button" class="hl-item" data-hl-idx="${i}">
+        <button type="button" class="hl-item" data-hl-idx="${i}" data-hl-id="${esc(h.id)}">
           <div class="hl-circle"><img ${csrcAttr(h.cover_url || h.stories?.[0]?.image_url || DEFAULT_AVATAR)} alt=""></div>
           <span>${esc(h.title)}</span>
         </button>`).join('')}
@@ -3542,7 +3666,7 @@ async function viewProfile(ctx, username) {
     const h = highlights[+b.dataset.hlIdx];
     if (h?.stories?.length) {
       openStoryViewer([{ user: prof, stories: h.stories }], 0, {
-        isHighlight: true, highlightId: h.id, onChange: () => (mine ? refreshTab(4) : reloadActive()),
+        isHighlight: true, highlightId: h.id, sourceEl: $('.hl-circle', b), onChange: () => (mine ? refreshTab(4) : reloadActive()),
       });
     } else {
       toast('No stories in this highlight yet.');

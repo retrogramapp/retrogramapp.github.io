@@ -1653,30 +1653,37 @@ img.img-ready { opacity: 1; }
 .story-item > span { max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .story-item.mine > span { color: var(--muted); font-weight: 500; }
 
-/* Full-screen Story Viewer (Instagram-style rounded shrink-down dismiss + hold-to-pause) */
+/* Full-screen Story Viewer (Instagram-style circle expand & return-to-circle dismiss) */
 .story-viewer {
   position: fixed; inset: 0; z-index: 90; background: rgba(10, 9, 8, 1); color: #fffaf3;
   display: flex; flex-direction: column;
-  animation: svOpen .22s cubic-bezier(.22, 1, .36, 1);
-  transition: background .22s ease;
+  transition: background .28s cubic-bezier(.32, .72, 0, 1);
   overscroll-behavior: none;
-}
-@keyframes svOpen {
-  from { opacity: 0; transform: scale(.92); }
-  to { opacity: 1; transform: none; }
 }
 .sv-card {
   position: relative; flex: 1; display: flex; flex-direction: column;
   background: #0d0c0b; overflow: hidden;
   padding-top: var(--top-offset); padding-bottom: var(--safe-bottom);
-  transition: transform .24s cubic-bezier(.22, 1, .36, 1), border-radius .24s cubic-bezier(.22, 1, .36, 1), opacity .22s ease;
-  will-change: transform, border-radius, opacity;
+  transition: transform .24s cubic-bezier(.22, 1, .36, 1), border-radius .24s ease, opacity .22s ease;
+  will-change: transform, clip-path, border-radius, opacity;
   box-shadow: 0 20px 50px rgba(0, 0, 0, .6);
 }
-.sv-bars, .sv-head, .sv-foot { transition: opacity .18s ease; }
+.sv-bars, .sv-head, .sv-foot, .sv-caption { transition: opacity .14s ease; }
 .story-viewer.holding .sv-bars,
 .story-viewer.holding .sv-head,
-.story-viewer.holding .sv-foot { opacity: 0; pointer-events: none; }
+.story-viewer.holding .sv-foot,
+.story-viewer.closing .sv-bars,
+.story-viewer.closing .sv-head,
+.story-viewer.closing .sv-foot,
+.story-viewer.closing .sv-caption { opacity: 0 !important; pointer-events: none; }
+.story-ring.sv-land, .hl-circle.sv-land {
+  animation: svRingLand .26s cubic-bezier(.22, 1.35, .36, 1);
+}
+@keyframes svRingLand {
+  0% { transform: scale(.88); }
+  55% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
 .sv-bars { display: flex; gap: 4px; padding: 10px 10px 6px; z-index: 4; }
 .sv-bar { flex: 1; height: 2.5px; border-radius: 2px; background: rgba(255,255,255,.28); overflow: hidden; }
 .sv-bar i { display: block; height: 100%; width: 0; background: #fffaf3; }
