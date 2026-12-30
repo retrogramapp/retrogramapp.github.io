@@ -1,16 +1,16 @@
-// Retrogram 2011 iOS 5 Camera & Native Gallery Bridge (v34)
+// Retrogram 2011 iOS 5 Camera & Native Gallery Bridge (v35)
 // - On iOS v3.0+ IPA: drives Apple's live 60fps multi-lens AVFoundation Underlay Engine
 //   behind this HTML/CSS Retrogram Camera UI (so camera UI updates over-the-air forever!)
 // - On older IPAs (v2.3–v2.6): opens standalone native Swift camera VC cleanly
 // - On Safari / Home Screen PWA / Desktop: runs WebRTC getUserMedia camera seamlessly
 
-import { FILTERS, filterToCss } from './filters.js?v=34';
+import { FILTERS, filterToCss } from './filters.js?v=35';
 import {
   hasNativeCap, nativePhotosLatestThumb,
   nativeCamStart, nativeCamSetFrame, nativeCamFlip, nativeCamSetMode,
   nativeCamZoom, nativeCamFlash, nativeCamFocus, nativeCamSnap,
   nativeCamRecStart, nativeCamRecStop, nativeCamStop,
-} from './native-bridge.js?v=34';
+} from './native-bridge.js?v=35';
 
 const CAM_FILTERS = ['normal', 'sunday', 'coast', 'honey', 'dusk', 'faded', 'polar', 'ember', 'noir', 'sepia', 'chrome'];
 const LAST_THUMB_KEY = 'rg-last-photo-thumb';

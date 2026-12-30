@@ -83,12 +83,10 @@ html.rg-underlay-cam .rg-cam-video {
   font-size: 11.5px;
   font-weight: 700;
   color: #fffaf3;
-  text-shadow: 0 -1px 0 rgba(0, 0, 0, .72);
-  background: linear-gradient(180deg, rgba(114, 86, 65, .82) 0%, rgba(56, 40, 29, .86) 49%, rgba(34, 24, 17, .9) 51%, rgba(46, 33, 24, .88) 100%);
-  border: 1px solid rgba(242, 218, 192, .32);
-  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .36), 0 2px 7px rgba(0, 0, 0, .58);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, .62);
+  background: var(--sv-btn-bg, linear-gradient(180deg, #d0a482, #a57557 52%, #7d5239));
+  border: 1px solid var(--sv-btn-border, #5c3a24);
+  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .36), 0 2px 7px rgba(0, 0, 0, .5);
   transition: transform .12s ease, border-color .15s ease, opacity .15s ease;
   white-space: nowrap;
 }
@@ -96,13 +94,15 @@ html.rg-underlay-cam .rg-cam-video {
 .rg-cam-pill.icon-only { width: 36px; height: 34px; padding: 0; border-radius: 10px; }
 .rg-cam-pill.muted-off { opacity: .74; }
 .rg-cam-pill.on {
-  border-color: rgba(232, 194, 158, .92);
-  background: linear-gradient(180deg, #d5ab8a 0%, #a57254 49%, #7f5238 51%, #966446 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 248, 238, .52), 0 2px 8px rgba(0, 0, 0, .55);
+  border-color: rgba(255, 246, 235, .82);
+  background: linear-gradient(180deg, #fffaf2, #e8dccb);
+  color: #3b2619;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .8);
+  box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(0, 0, 0, .48);
 }
 .rg-cam-pill svg { width: 15px; height: 15px; display: block; flex: none; }
 
-/* Unified Center 2011 Smoked-Espresso Segmented Control Capsule */
+/* Unified Center 2011 Leather Segmented Control Capsule (Light Brown in Light Mode, Dark Brown in Dark Mode) */
 .rg-cam-capsule {
   justify-self: center;
   display: inline-flex;
@@ -110,11 +110,9 @@ html.rg-underlay-cam .rg-cam-video {
   height: 34px;
   border-radius: 10px;
   overflow: hidden;
-  background: linear-gradient(180deg, rgba(108, 82, 62, .8) 0%, rgba(52, 37, 27, .86) 49%, rgba(30, 21, 15, .92) 51%, rgba(42, 30, 22, .88) 100%);
-  border: 1px solid rgba(242, 218, 192, .32);
-  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .34), 0 3px 9px rgba(0, 0, 0, .6);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: var(--sv-btn-bg, linear-gradient(180deg, #d0a482, #a57557 52%, #7d5239));
+  border: 1px solid var(--sv-btn-border, #5c3a24);
+  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .34), 0 3px 9px rgba(0, 0, 0, .52);
 }
 .rg-cam-cap-btn {
   display: inline-flex;
@@ -124,23 +122,24 @@ html.rg-underlay-cam .rg-cam-video {
   height: 100%;
   padding: 0 10px;
   border: 0;
-  border-right: 1px solid rgba(15, 9, 6, .68);
-  box-shadow: inset 1px 0 0 rgba(255, 240, 224, .12);
+  border-right: 1px solid rgba(36, 20, 10, .42);
+  box-shadow: inset 1px 0 0 rgba(255, 245, 232, .14);
   background: transparent;
-  color: rgba(255, 248, 238, .92);
+  color: rgba(255, 248, 238, .94);
   font-size: 11.5px;
   font-weight: 700;
-  text-shadow: 0 -1px 0 rgba(0, 0, 0, .72);
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, .62);
   white-space: nowrap;
   transition: background .15s ease, color .15s ease;
 }
 .rg-cam-cap-btn:first-child { box-shadow: none; }
 .rg-cam-cap-btn:last-child { border-right: 0; }
-.rg-cam-cap-btn:active { background: rgba(0, 0, 0, .26); }
+.rg-cam-cap-btn:active { background: rgba(0, 0, 0, .22); }
 .rg-cam-cap-btn.on {
-  background: linear-gradient(180deg, rgba(213, 171, 138, .92) 0%, rgba(160, 113, 85, .94) 49%, rgba(122, 78, 52, .96) 51%, rgba(143, 96, 67, .94) 100%);
-  color: #fffaf3;
-  box-shadow: inset 0 1px 0 rgba(255, 248, 238, .5);
+  background: linear-gradient(180deg, #fffaf2 0%, #e7dac8 100%);
+  color: #3b2619;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .75);
+  box-shadow: inset 0 1px 0 #fff;
 }
 .rg-cam-cap-btn.muted-off { opacity: .68; }
 .rg-cam-cap-btn svg { width: 14px; height: 14px; display: block; flex: none; }
@@ -169,8 +168,8 @@ html.rg-underlay-cam .rg-cam-video {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #ff9b9d, #e5303e 65%, #961621 100%);
-  box-shadow: 0 0 8px rgba(255, 66, 79, .9);
+  background: radial-gradient(circle at 35% 30%, #d47269, #a63834 65%, #6e1f1c 100%);
+  box-shadow: 0 0 6px rgba(176, 58, 54, .75);
   animation: rgRecBlink 1s ease-in-out infinite;
 }
 @keyframes rgRecBlink {
@@ -434,11 +433,9 @@ html.rg-underlay-cam .rg-cam-video {
   gap: 2px;
   padding: 3px;
   border-radius: 16px;
-  background: linear-gradient(180deg, rgba(64, 46, 34, .82) 0%, rgba(28, 19, 13, .9) 100%);
-  border: 1px solid rgba(235, 206, 178, .3);
-  box-shadow: inset 0 1px 0 rgba(255, 245, 232, .26), 0 3px 9px rgba(0, 0, 0, .58);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  background: var(--sv-bar-bg, linear-gradient(180deg, #b88a68, #744c34));
+  border: 1px solid var(--sv-bar-border, #5c3a24);
+  box-shadow: inset 0 1px 0 rgba(255, 245, 232, .28), 0 3px 9px rgba(0, 0, 0, .52);
   cursor: ew-resize;
 }
 .rg-cam-zoom-pill button {
@@ -448,17 +445,18 @@ html.rg-underlay-cam .rg-cam-video {
   border-radius: 13px;
   border: 0;
   background: transparent;
-  color: rgba(255, 246, 235, .82);
+  color: rgba(255, 246, 235, .88);
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  text-shadow: 0 -1px 0 rgba(0, 0, 0, .65);
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, .6);
   transition: background .14s ease, color .14s ease;
 }
 .rg-cam-zoom-pill button.on {
-  background: linear-gradient(180deg, #d5ab8a 0%, #a57254 50%, #7f5238 100%);
-  color: #fffaf3;
-  box-shadow: inset 0 1px 0 rgba(255, 248, 238, .48), 0 1px 3px rgba(0, 0, 0, .48);
+  background: linear-gradient(180deg, #fffaf2 0%, #e7dac8 100%);
+  color: #3b2619;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .75);
+  box-shadow: inset 0 1px 0 #fff, 0 1px 3px rgba(0, 0, 0, .38);
 }
 
 /* Optional Live Retro Filter Ribbon above the Deck */
@@ -468,8 +466,8 @@ html.rg-underlay-cam .rg-cam-video {
   gap: 7px;
   overflow-x: auto;
   padding: 8px 12px;
-  background: var(--noise), linear-gradient(180deg, #251b14, #17100c);
-  border-top: 1px solid rgba(235, 206, 178, .22);
+  background: var(--sv-bar-bg, linear-gradient(180deg, #251b14, #17100c));
+  border-top: 1px solid var(--sv-bar-border, rgba(235, 206, 178, .22));
   scrollbar-width: none;
 }
 .rg-cam-filters::-webkit-scrollbar { display: none; }
@@ -477,22 +475,23 @@ html.rg-underlay-cam .rg-cam-video {
   flex: none;
   padding: 5px 12px;
   border-radius: 7px;
-  border: 1px solid rgba(235, 206, 178, .26);
-  background: linear-gradient(180deg, #4b392c 0%, #2c2017 100%);
-  color: rgba(255, 246, 235, .88);
+  border: 1px solid var(--sv-btn-border, rgba(235, 206, 178, .26));
+  background: var(--sv-btn-bg, linear-gradient(180deg, #4b392c 0%, #2c2017 100%));
+  color: rgba(255, 246, 235, .92);
   font-size: 11.5px;
   font-weight: 700;
-  text-shadow: 0 -1px 0 rgba(0, 0, 0, .65);
-  box-shadow: inset 0 1px 0 rgba(255, 245, 232, .22), 0 1px 3px rgba(0, 0, 0, .45);
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, .6);
+  box-shadow: inset 0 1px 0 rgba(255, 245, 232, .24), 0 1px 3px rgba(0, 0, 0, .4);
 }
 .rg-cam-flt-chip.on {
-  border-color: #e2be9b;
-  background: linear-gradient(180deg, #d5ab8a 0%, #a07155 50%, #7a4f36 100%);
-  color: #fffaf3;
-  box-shadow: inset 0 1px 0 rgba(255, 248, 238, .48), 0 1px 4px rgba(0, 0, 0, .5);
+  border-color: rgba(255, 246, 235, .82);
+  background: linear-gradient(180deg, #fffaf2 0%, #e7dac8 100%);
+  color: #3b2619;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .8);
+  box-shadow: inset 0 1px 0 #fff, 0 1px 4px rgba(0, 0, 0, .45);
 }
 
-/* ---------- Classic 2011 iOS 5 Brushed-Espresso Bottom Camera Deck (Comfortable, Balanced!) ---------- */
+/* ---------- Classic 2011 iOS 5 Tactile Leather Camera Deck (Light Brown in Light Mode, Dark Brown in Dark Mode!) ---------- */
 .rg-cam-deck {
   flex: none;
   position: relative;
@@ -501,11 +500,9 @@ html.rg-underlay-cam .rg-cam-video {
   align-items: center;
   height: calc(68px + var(--tab-safe, env(safe-area-inset-bottom, 0px)));
   padding: 0 16px var(--tab-safe, env(safe-area-inset-bottom, 0px));
-  background:
-    repeating-linear-gradient(90deg, rgba(255, 245, 232, .02) 0 1px, transparent 1px 3px),
-    linear-gradient(180deg, #564133 0%, #3a2a1f 10%, #251a13 52%, #150e0a 100%);
-  border-top: 1px solid rgba(235, 206, 178, .36);
-  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .28), 0 -4px 18px rgba(0, 0, 0, .68);
+  background: var(--sv-bar-bg, linear-gradient(180deg, #b88a68 0%, #98694d 50%, #744c34 100%));
+  border-top: 1px solid var(--sv-bar-border, #5c3a24);
+  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .32), 0 -4px 18px rgba(0, 0, 0, .55);
 }
 
 /* Video Recording Progress Line along Top Bezel of Deck */
@@ -522,7 +519,7 @@ html.rg-underlay-cam .rg-cam-video {
   display: block;
   height: 100%;
   width: 0%;
-  background: linear-gradient(90deg, #d8a378, #ff4b57);
+  background: linear-gradient(90deg, #d8a378, #a83c36);
   transition: width .12s linear;
 }
 
@@ -555,18 +552,23 @@ html.rg-underlay-cam .rg-cam-video {
   display: block;
 }
 
-/* Center: Recessed Chrome-Rimmed Shutter Well holding Retrogram's Exact 1:1-ish Caramel Camera Button! */
+/* Center: Recessed Leather Shutter Well holding Retrogram's Exact 1:1-ish Camera Button! */
 .rg-cam-shutter-well {
   padding: 4px;
   border-radius: 15px;
-  background: linear-gradient(180deg, #0b0705, #2b2018);
-  border: 1px solid rgba(242, 218, 192, .22);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 245, 232, .18);
+  background: linear-gradient(180deg, #5c3a24, #885b40);
+  border: 1px solid rgba(255, 245, 232, .32);
+  box-shadow: inset 0 2px 5px rgba(42, 22, 10, .75), 0 1px 0 rgba(255, 245, 232, .25);
   transition: border-color .18s ease, box-shadow .18s ease;
 }
+[data-theme="dark"] .rg-cam-shutter-well {
+  background: linear-gradient(180deg, #0b0705, #2b2018);
+  border-color: rgba(242, 218, 192, .22);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 245, 232, .18);
+}
 .rg-cam-shutter-well.recording {
-  border-color: rgba(255, 76, 88, .88);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, .9), 0 0 14px rgba(255, 66, 79, .58);
+  border-color: rgba(182, 61, 57, .9);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, .9), 0 0 10px rgba(176, 58, 54, .5);
 }
 
 .rg-cam-shutter {
@@ -623,9 +625,9 @@ html.rg-underlay-cam .rg-cam-video {
   width: 19px;
   height: 19px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 28%, #ffa0a2, #e02938 58%, #8f111c 100%);
+  background: radial-gradient(circle at 35% 28%, #d47269, #a63834 58%, #6d1f1c 100%);
   border: 1.5px solid rgba(255, 248, 240, .86);
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, .65), 0 1px 4px rgba(0, 0, 0, .55);
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, .52), 0 1px 4px rgba(0, 0, 0, .55);
   transition: border-radius .18s ease, transform .18s ease;
 }
 .rg-cam-shutter.recording .rg-rec-shape {
@@ -641,8 +643,13 @@ html.rg-underlay-cam .rg-cam-video {
   gap: 5px;
   padding: 4px 7px;
   border-radius: 16px;
+  background: linear-gradient(180deg, rgba(84, 52, 32, .82), rgba(116, 76, 50, .76));
+  border: 1px solid rgba(255, 245, 232, .24);
+  box-shadow: inset 0 1px 4px rgba(42, 22, 10, .6), 0 1px 0 rgba(255, 245, 232, .24);
+}
+[data-theme="dark"] .rg-cam-mode-wrap {
   background: linear-gradient(180deg, rgba(16, 11, 8, .75), rgba(34, 24, 18, .65));
-  border: 1px solid rgba(242, 218, 192, .16);
+  border-color: rgba(242, 218, 192, .16);
   box-shadow: inset 0 1px 4px rgba(0, 0, 0, .75), 0 1px 0 rgba(255, 245, 232, .14);
 }
 
@@ -675,7 +682,12 @@ html.rg-underlay-cam .rg-cam-video {
   height: 22px;
   border-radius: 11px;
   padding: 0;
-  border: 1px solid rgba(242, 218, 192, .26);
+  border: 1px solid rgba(255, 245, 232, .28);
+  background: linear-gradient(180deg, #523320 0%, #744c33 100%);
+  box-shadow: inset 0 2px 5px rgba(36, 18, 8, .78), 0 1px 0 rgba(255, 245, 232, .22);
+}
+[data-theme="dark"] .rg-cam-mode-track {
+  border-color: rgba(242, 218, 192, .26);
   background: linear-gradient(180deg, #0b0705 0%, #201711 100%);
   box-shadow: inset 0 2px 5px rgba(0, 0, 0, .92), 0 1px 0 rgba(255, 245, 232, .16);
 }

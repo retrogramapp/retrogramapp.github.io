@@ -1,19 +1,19 @@
-import { api, DEMO } from './api.js?v=34';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=34';
+import { api, DEMO } from './api.js?v=35';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=35';
 import {
   FILTERS, ASPECT_PRESETS, defaultEdits, loadImage, renderFrame, renderSquare, resolveAspectRatio,
   canvasToBlob, compressCanvas, makeThumbCanvas, compressVideo, cropRect, filterToCss, renderVideoPoster,
-} from './filters.js?v=34';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=34';
+} from './filters.js?v=35';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=35';
 import {
   openRetrogramCamera, openNativeGalleryPicker, getLatestPhotoThumb,
   rememberLatestPhotoFromCanvas, saveMediaToPhotos,
-} from './camera.js?v=34';
+} from './camera.js?v=35';
 import {
   getNativeManifest, hasNativeCap,
   nativePhotosListAlbums, nativePhotosGetAssets, nativePhotosExportAsset,
   nativeGetLocation, nativeSetBadgeCount, nativeReloadApp, nativeOpenSettings,
-} from './native-bridge.js?v=34';
+} from './native-bridge.js?v=35';
 
 let newStudioCtrl = null;
 let latestUserPhotoUrl = '';
@@ -1015,10 +1015,53 @@ function openPickUserModal(title, onPick, { mutualsOnly = false } = {}) {
 }
 
 // ---------------------------------------------------------------
-// Shared Music Audio Controller (Persistent <audio> for iOS Safari / Home Screen PWA)
+// Shared Music Audio Controller (Bulletproof Persistent <audio> for iOS WKWebView & PWA)
 // ---------------------------------------------------------------
+const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 let sharedAudio = null, activeAudioUrl = '', activeAudioBtn = null, activeAudioIdle = '♪ Play';
-let activeAudioSource = '', musicMutedByUser = false, audioUnlocked = false, pendingAutoPlay = null;
+let activeAudioSource = '', activeAudioOnState = null, activeAudioMeta = null;
+let musicMutedByUser = false, audioUnlocked = false, pendingAutoPlay = null, audioSeq = 0;
+
+function setBtnAudioVisual(btn, playing, playingHtml, idleText, onStateChange) {
+  if (typeof onStateChange === 'function') {
+    try { onStateChange(playing); } catch {}
+    return;
+  }
+  if (!btn) return;
+  btn.classList.toggle('playing', !!playing);
+  if (playing) btn.innerHTML = playingHtml;
+  else btn.textContent = idleText;
+}
+
+async function recoverExpiredAudio(failedSeq) {
+  const meta = activeAudioMeta;
+  if (!meta || meta.retried || (!meta.track && !meta.artist)) return false;
+  meta.retried = true;
+  try {
+    const q = `${meta.track || ''} ${meta.artist || ''}`.trim();
+    if (!q) return false;
+    const hits = await api.searchMusic(q);
+    if (failedSeq !== audioSeq) return true; // another track superseded us
+    const fresh = (hits || []).find(t => t?.previewUrl && t.previewUrl !== activeAudioUrl);
+    if (!fresh?.previewUrl) return false;
+    const freshUrl = fresh.previewUrl.replace(/^http:\/\//i, 'https://');
+    if (meta.musicObj) meta.musicObj.previewUrl = freshUrl;
+    const audio = getSharedAudio();
+    activeAudioUrl = freshUrl;
+    audio.muted = false;
+    audio.volume = 0.9;
+    audio.src = freshUrl;
+    audio.load();
+    await audio.play();
+    if (failedSeq === audioSeq) {
+      audioUnlocked = true;
+      setBtnAudioVisual(activeAudioBtn, true, meta.playingHtml, activeAudioIdle, activeAudioOnState);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function getSharedAudio() {
   if (!sharedAudio) {
@@ -1028,6 +1071,7 @@ function getSharedAudio() {
     sharedAudio.preload = 'auto';
     sharedAudio.hidden = true;
     sharedAudio.addEventListener('ended', () => {
+      if (!activeAudioUrl) return;
       if (activeAudioSource.startsWith('story:') || activeAudioSource.startsWith('feed:') || activeAudioSource.startsWith('post:')) {
         try { sharedAudio.currentTime = 0; sharedAudio.play().catch(() => {}); } catch {}
       } else {
@@ -1035,8 +1079,11 @@ function getSharedAudio() {
       }
     });
     sharedAudio.addEventListener('error', () => {
+      const seq = audioSeq;
       if (!activeAudioUrl) return;
-      stopAllMusic();
+      recoverExpiredAudio(seq).then(ok => {
+        if (!ok && seq === audioSeq) stopAllMusic();
+      });
     });
     document.body.appendChild(sharedAudio);
   }
@@ -1053,7 +1100,26 @@ function unlockAudioOnce() {
     if (pendingAutoPlay) {
       const req = pendingAutoPlay;
       pendingAutoPlay = null;
-      autoPlayMusic(req.url, req.btn, req.playingHtml, req.idleText, req.source, { forceUnmute: true });
+      autoPlayMusic(req.url, req.btn, req.playingHtml, req.idleText, req.source, {
+        forceUnmute: true,
+        meta: req.meta,
+        onStateChange: req.onStateChange,
+      });
+      return;
+    }
+    // Synchronously unlock WebKit audio context on first touch without interrupting active playback
+    if (!activeAudioUrl) {
+      try {
+        const a = getSharedAudio();
+        a.muted = true;
+        a.src = SILENT_WAV;
+        const p = a.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (!activeAudioUrl) { a.pause(); a.muted = false; a.removeAttribute('src'); }
+          }).catch(() => { if (!activeAudioUrl) a.muted = false; });
+        }
+      } catch {}
     }
   };
   document.addEventListener('pointerdown', unlock, { capture: true, passive: true });
@@ -1061,15 +1127,15 @@ function unlockAudioOnce() {
 }
 
 function stopAllMusic() {
+  audioSeq++;
   pendingAutoPlay = null;
   if (sharedAudio) {
     try { sharedAudio.pause(); sharedAudio.currentTime = 0; } catch {}
   }
-  if (activeAudioBtn) {
-    activeAudioBtn.classList.remove('playing');
-    activeAudioBtn.textContent = activeAudioIdle;
-    activeAudioBtn = null;
-  }
+  setBtnAudioVisual(activeAudioBtn, false, '', activeAudioIdle, activeAudioOnState);
+  activeAudioBtn = null;
+  activeAudioOnState = null;
+  activeAudioMeta = null;
   activeAudioUrl = '';
   activeAudioSource = '';
 }
@@ -1086,73 +1152,123 @@ function resumeActiveMusic() {
   }
 }
 
-function autoPlayMusic(url, btn, playingHtml = '<span class="eq-bars"><i></i><i></i><i></i></span> Playing', idleText = '♪ Play', source = '', { forceUnmute = false } = {}) {
-  const cleanUrl = (url || '').replace(/^http:\/\//i, 'https://');
+const normalizeAudioUrl = url => {
+  const u = (url || '').trim();
+  if (!u) return '';
+  return /^http:\/\/(?!127\.0\.0\.1|localhost)/i.test(u) ? u.replace(/^http:\/\//i, 'https://') : u;
+};
+
+function autoPlayMusic(url, btn, playingHtml = '<span class="eq-bars"><i></i><i></i><i></i></span> Playing', idleText = '♪ Play', source = '', { forceUnmute = false, meta = null, onStateChange = null } = {}) {
+  const cleanUrl = normalizeAudioUrl(url);
   if (!cleanUrl) return;
   if (forceUnmute) musicMutedByUser = false;
-  if (musicMutedByUser) return;
+  if (musicMutedByUser) {
+    setBtnAudioVisual(btn, false, playingHtml, idleText, onStateChange);
+    return;
+  }
   if (activeAudioUrl === cleanUrl && activeAudioSource === source && sharedAudio && !sharedAudio.paused) {
-    if (btn && activeAudioBtn !== btn) {
-      activeAudioBtn = btn;
-      activeAudioIdle = idleText;
-      btn.classList.add('playing');
-      btn.innerHTML = playingHtml;
-    }
+    activeAudioBtn = btn || null;
+    activeAudioIdle = idleText;
+    activeAudioOnState = onStateChange || null;
+    setBtnAudioVisual(btn, true, playingHtml, idleText, onStateChange);
     return;
   }
   stopAllMusic();
+  const mySeq = ++audioSeq;
   const audio = getSharedAudio();
-  audio.volume = 0.88;
-  audio.src = cleanUrl;
+  audio.muted = false;
+  audio.volume = 0.9;
+  if (audio.src !== cleanUrl) {
+    audio.src = cleanUrl;
+    try { audio.load(); } catch {}
+  } else {
+    try { audio.currentTime = 0; } catch {}
+  }
   activeAudioUrl = cleanUrl;
   activeAudioSource = source;
   activeAudioBtn = btn || null;
   activeAudioIdle = idleText;
-  if (btn) {
-    btn.classList.add('playing');
-    btn.innerHTML = playingHtml;
-  }
+  activeAudioOnState = onStateChange || null;
+  activeAudioMeta = meta ? { ...meta, playingHtml, retried: false } : null;
+  setBtnAudioVisual(btn, true, playingHtml, idleText, onStateChange);
   const p = audio.play();
   if (p && typeof p.then === 'function') {
-    p.then(() => { audioUnlocked = true; pendingAutoPlay = null; }).catch(() => {
-      // Browser blocked ungestured autoplay — queue to begin automatically on first touch!
-      pendingAutoPlay = { url: cleanUrl, btn, playingHtml, idleText, source };
-      if (btn) {
-        btn.classList.remove('playing');
-        btn.textContent = idleText;
+    p.then(() => {
+      if (mySeq !== audioSeq) return;
+      audioUnlocked = true;
+      pendingAutoPlay = null;
+      setBtnAudioVisual(btn, true, playingHtml, idleText, onStateChange);
+    }).catch(err => {
+      // CRITICAL: Ignore stale AbortError from a superseded play() so it NEVER turns off the new story's music!
+      if (mySeq !== audioSeq) return;
+      if (err?.name === 'AbortError') return;
+      if (err?.name === 'NotSupportedError' && activeAudioMeta && !activeAudioMeta.retried) {
+        recoverExpiredAudio(mySeq).then(ok => {
+          if (!ok && mySeq === audioSeq) stopAllMusic();
+        });
+        return;
       }
+      // Browser blocked ungestured autoplay — queue to begin automatically on first touch!
+      pendingAutoPlay = { url: cleanUrl, btn, playingHtml, idleText, source, meta, onStateChange };
+      audioUnlocked = false;
+      unlockAudioOnce();
+      setBtnAudioVisual(btn, false, playingHtml, idleText, onStateChange);
       activeAudioUrl = '';
       activeAudioBtn = null;
+      activeAudioOnState = null;
+      activeAudioMeta = null;
       activeAudioSource = '';
     });
   }
 }
 
-function toggleMusicPreview(url, btn, playingHtml = '<span class="eq-bars"><i></i><i></i><i></i></span> Playing', idleText = '♪ Play') {
-  const cleanUrl = (url || '').replace(/^http:\/\//i, 'https://');
+function toggleMusicPreview(url, btn, playingHtml = '<span class="eq-bars"><i></i><i></i><i></i></span> Playing', idleText = '♪ Play', { meta = null, onStateChange = null, source = 'manual' } = {}) {
+  const cleanUrl = normalizeAudioUrl(url);
   if (!cleanUrl) return toast('No audio preview available for this track.');
-  if (activeAudioUrl === cleanUrl && sharedAudio && !sharedAudio.paused) {
+  const isSamePlaying = activeAudioUrl === cleanUrl && sharedAudio && !sharedAudio.paused;
+  if (isSamePlaying) {
     musicMutedByUser = true;
     stopAllMusic();
-    return;
+    setBtnAudioVisual(btn, false, playingHtml, idleText, onStateChange);
+    return false;
   }
   musicMutedByUser = false;
   stopAllMusic();
+  const mySeq = ++audioSeq;
   const audio = getSharedAudio();
+  audio.muted = false;
   audio.volume = 0.9;
-  audio.src = cleanUrl;
+  if (audio.src !== cleanUrl) {
+    audio.src = cleanUrl;
+    try { audio.load(); } catch {}
+  } else {
+    try { audio.currentTime = 0; } catch {}
+  }
   activeAudioUrl = cleanUrl;
-  activeAudioSource = 'manual';
+  activeAudioSource = source;
   activeAudioBtn = btn || null;
   activeAudioIdle = idleText;
-  if (btn) {
-    btn.classList.add('playing');
-    btn.innerHTML = playingHtml;
-  }
+  activeAudioOnState = onStateChange || null;
+  activeAudioMeta = meta ? { ...meta, playingHtml, retried: false } : null;
+  setBtnAudioVisual(btn, true, playingHtml, idleText, onStateChange);
   const p = audio.play();
-  if (p && typeof p.catch === 'function') {
-    p.catch(() => { stopAllMusic(); toast('Tap again to play preview.'); });
+  if (p && typeof p.then === 'function') {
+    p.then(() => {
+      if (mySeq !== audioSeq) return;
+      audioUnlocked = true;
+      setBtnAudioVisual(btn, true, playingHtml, idleText, onStateChange);
+    }).catch(err => {
+      if (mySeq !== audioSeq || err?.name === 'AbortError') return;
+      recoverExpiredAudio(mySeq).then(ok => {
+        if (!ok && mySeq === audioSeq) {
+          stopAllMusic();
+          setBtnAudioVisual(btn, false, playingHtml, idleText, onStateChange);
+          toast('Tap again to play preview.');
+        }
+      });
+    });
   }
+  return true;
 }
 
 function observeFeedMusic(container, isPaneVisible) {
@@ -1804,6 +1920,8 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
   const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
   const STAR_HL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.9 6.2L22 9.2l-5 4.9 1.2 6.9L12 17.7 5.8 21 7 14.1 2 9.2l7.1-1L12 2z"/></svg>';
   const SAVE_DL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
+  const SOUND_ON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5.5a9.5 9.5 0 0 1 0 13"/></svg>';
+  const SOUND_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>';
   const CAM_ADD_SVG = ICON.camera;
 
   const render = () => {
@@ -1814,20 +1932,17 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     if (!s) return close();
     const isMine = me && g.user.id === me.id;
     const isVideoStory = s.media_type === 'video' && s.video_url;
+    const hasStoryMusic = !!(s.music?.track && !isVideoStory);
+    const hasAudioControl = hasStoryMusic || isVideoStory;
     const storyDurMs = isVideoStory ? Math.max(3000, Math.min(15500, Math.round((s.duration_sec || 10) * 1000))) : 5500;
     if (!isHighlight && !isMine && !s.seen) {
       s.seen = true;
       api.markStoryViewed(s.id).catch(() => {});
     }
 
-    const musHtml = s.music && !isVideoStory ? `
-      <button type="button" class="music-btn" id="sv-mus" style="position:static;margin-left:auto;margin-right:4px">♪ ${esc(s.music.track)}</button>` : '';
-    const vidMuteHtml = isVideoStory ? `
-      <button type="button" class="music-btn" id="sv-mute" style="position:static;margin-left:auto;margin-right:4px">🔊 Sound</button>` : '';
-
-    const subBits = [];
-    if (s.music && !isVideoStory) subBits.push(`♪ ${esc(s.music.track)}${s.music.artist ? ` · ${esc(s.music.artist)}` : ''}`);
-    if (s.close_friends_only) subBits.push('<span class="sv-cf-pill">★ Close Friends</span>');
+    const musicSubLine = hasStoryMusic
+      ? `<div class="sv-head-sub" id="sv-music-line"><span class="sv-music-note">♪</span><span class="sv-music-text">${esc(s.music.track)}${s.music.artist ? ` — ${esc(s.music.artist)}` : ''}</span></div>`
+      : '';
 
     root.innerHTML = `<div class="sv-card" id="sv-card">
       <div class="sv-media-frame" id="sv-media-frame">
@@ -1835,15 +1950,21 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
           ${g.stories.map((_, i) => `<div class="sv-bar ${i < sIdx ? 'done' : i === sIdx ? 'active' : ''}" style="${i === sIdx ? `--sv-dur:${(storyDurMs / 1000).toFixed(2)}s` : ''}"><i></i></div>`).join('')}
         </div>
         <div class="sv-head">
-          <a href="#/u/${esc(g.user.username)}" id="sv-prof" style="display:flex;align-items:center;gap:8px;color:#fffaf3;min-width:0">
-            ${avatar(g.user, 32)}
-            <div style="min-width:0">
-              <div style="display:flex;align-items:center;gap:5px"><b>${esc(g.user.username)}${vbadge(g.user)}</b> <span style="opacity:.78;font-size:12px">${timeAgo(s.created_at)}</span></div>
-              ${subBits.length ? `<div class="sv-head-sub">${subBits.join(' ')}</div>` : ''}
+          <a href="#/u/${esc(g.user.username)}" id="sv-prof" class="sv-prof-link">
+            ${avatar(g.user, 34)}
+            <div class="sv-prof-meta">
+              <div class="sv-prof-top">
+                <b>${esc(g.user.username)}${vbadge(g.user)}</b>
+                <span class="sv-time">${timeAgo(s.created_at)}</span>
+                ${s.close_friends_only ? '<span class="sv-cf-pill">★ Close Friends</span>' : ''}
+              </div>
+              ${musicSubLine}
             </div>
           </a>
-          ${musHtml}${vidMuteHtml}
-          <button type="button" class="sv-close" id="sv-close" aria-label="Close" style="${(!musHtml && !vidMuteHtml) ? 'margin-left:auto' : ''}">×</button>
+          <div class="sv-head-acts">
+            ${hasAudioControl ? `<button type="button" class="sv-head-btn sv-sound-btn" id="sv-sound-btn" aria-label="Toggle sound">${SOUND_ON_SVG}</button>` : ''}
+            <button type="button" class="sv-head-btn sv-close" id="sv-close" aria-label="Close">×</button>
+          </div>
         </div>
         <div class="sv-stage">
           ${isVideoStory
@@ -1859,14 +1980,19 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
           ${!isHighlight ? `<button type="button" class="sv-owner-activity" id="sv-views"><span class="sv-owner-avs" id="sv-owner-avs"></span><span id="sv-views-lbl">↑ Activity</span></button>` : ''}
           <div class="sv-owner-acts">
             ${!isHighlight ? `<button type="button" class="sv-owner-act" id="sv-add-hl">${STAR_HL_SVG}<span>Highlight</span></button>` : ''}
-            <button type="button" class="sv-owner-act" id="sv-del" aria-label="Delete" style="color:#ff7e8a">${TRASH_SVG}${isHighlight ? '<span>Delete Highlight</span>' : ''}</button>
+            <button type="button" class="sv-owner-act danger" id="sv-del" aria-label="Delete">${TRASH_SVG}${isHighlight ? '<span>Delete Highlight</span>' : ''}</button>
           </div>
         ` : `
-          <form id="sv-reply-form" style="display:flex;flex:1;align-items:center;gap:8px;min-width:0">
-            <input id="sv-reply" type="text" maxlength="400" placeholder="Send message" autocomplete="off">
+          <form id="sv-reply-form" class="sv-reply-form">
+            <input id="sv-reply" type="text" maxlength="400" placeholder="Send message…" autocomplete="off" enterkeyhint="send">
+            <button type="submit" class="sv-send-pill" id="sv-send-btn" hidden>Send</button>
           </form>
+          <div class="sv-quick-rx" id="sv-quick-rx">
+            <button type="button" class="sv-rx-btn" data-rx="❤️" aria-label="React heart">❤️</button>
+            <button type="button" class="sv-rx-btn" data-rx="🔥" aria-label="React fire">🔥</button>
+            <button type="button" class="sv-rx-btn" data-rx="😂" aria-label="React laugh">😂</button>
+          </div>
           <button type="button" class="sv-icon-btn ${s.liked_by_me ? 'liked' : ''}" id="sv-like-btn" aria-label="${s.liked_by_me ? 'Unlike story' : 'Like story'}">${ICON.heart}</button>
-          <button type="button" class="sv-icon-btn" id="sv-send-btn" aria-label="Send message">${ICON.send}</button>
         `}
       </div>
     </div>`;
@@ -1876,31 +2002,72 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     const nextStory = g.stories[sIdx + 1] || groups[gIdx + 1]?.stories?.[0];
     if (nextStory?.image_url) prefetchUrls([nextStory.image_url]);
 
-    // Auto-play story music (or video audio) right when the story appears!
-    const musBtn = $('#sv-mus', root);
-    if (s.music?.previewUrl && !isVideoStory) {
-      const playHtml = `<span class="eq-bars"><i></i><i></i><i></i></span> ${esc(s.music.track)}`;
-      const idleTxt = `♪ ${s.music.track}`;
-      autoPlayMusic(s.music.previewUrl, musBtn, playHtml, idleTxt, `story:${s.id}`, { forceUnmute: true });
-      musBtn?.addEventListener('click', e => {
-        e.stopPropagation();
-        toggleMusicPreview(s.music.previewUrl, musBtn, playHtml, idleTxt);
+    // Auto-play story music (or video audio) right when the story appears — with single clean Sound On/Off icon!
+    const soundBtn = $('#sv-sound-btn', root);
+    const setSoundVisual = isOn => {
+      if (!soundBtn) return;
+      soundBtn.classList.toggle('playing', !!isOn);
+      soundBtn.classList.toggle('muted', !isOn);
+      soundBtn.innerHTML = isOn ? SOUND_ON_SVG : SOUND_OFF_SVG;
+      soundBtn.setAttribute('aria-label', isOn ? 'Mute sound' : 'Unmute sound');
+    };
+
+    if (hasStoryMusic && s.music?.previewUrl) {
+      const meta = { track: s.music.track, artist: s.music.artist, musicObj: s.music };
+      autoPlayMusic(s.music.previewUrl, soundBtn, '', '', `story:${s.id}`, {
+        forceUnmute: true,
+        meta,
+        onStateChange: setSoundVisual,
       });
+      soundBtn?.addEventListener('click', e => {
+        e.stopPropagation();
+        haptic('light');
+        toggleMusicPreview(s.music.previewUrl, soundBtn, '', '', {
+          meta,
+          onStateChange: setSoundVisual,
+          source: `story:${s.id}`,
+        });
+      });
+    } else if (hasStoryMusic && !s.music?.previewUrl && s.music?.track) {
+      // Story saved with track/artist but missing previewUrl: look up live iTunes preview seamlessly!
+      setSoundVisual(false);
+      api.searchMusic(`${s.music.track} ${s.music.artist || ''}`).then(hits => {
+        if (closing || g.stories[sIdx]?.id !== s.id) return;
+        const hit = (hits || []).find(t => t?.previewUrl);
+        if (!hit) return;
+        s.music.previewUrl = hit.previewUrl;
+        const meta = { track: s.music.track, artist: s.music.artist, musicObj: s.music };
+        autoPlayMusic(s.music.previewUrl, soundBtn, '', '', `story:${s.id}`, {
+          forceUnmute: true,
+          meta,
+          onStateChange: setSoundVisual,
+        });
+        soundBtn?.addEventListener('click', e => {
+          e.stopPropagation();
+          haptic('light');
+          toggleMusicPreview(s.music.previewUrl, soundBtn, '', '', {
+            meta,
+            onStateChange: setSoundVisual,
+            source: `story:${s.id}`,
+          });
+        });
+      }).catch(() => {});
     }
 
     const svVid = $('#sv-vid', root);
     if (svVid) {
-      const muteBtn = $('#sv-mute', root);
       svVid.muted = false;
+      setSoundVisual(true);
       svVid.play().catch(() => {
         svVid.muted = true;
-        if (muteBtn) muteBtn.textContent = '🔇 Muted';
+        setSoundVisual(false);
         svVid.play().catch(() => {});
       });
-      muteBtn?.addEventListener('click', e => {
+      soundBtn?.addEventListener('click', e => {
         e.stopPropagation();
+        haptic('light');
         svVid.muted = !svVid.muted;
-        muteBtn.textContent = svVid.muted ? '🔇 Muted' : '🔊 Sound';
+        setSoundVisual(!svVid.muted);
       });
     }
 
@@ -2313,6 +2480,13 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
       $('#sv-del', root)?.addEventListener('click', () => triggerDeleteStory(resumeStory));
     } else {
       const rInp = $('#sv-reply', root);
+      const sendBtn = $('#sv-send-btn', root);
+      const quickRx = $('#sv-quick-rx', root);
+      const syncReplyBar = () => {
+        const hasTxt = !!(rInp && rInp.value.trim());
+        if (sendBtn) sendBtn.hidden = !hasTxt;
+        if (quickRx) quickRx.hidden = hasTxt;
+      };
       const sendReply = async () => {
         const txt = rInp?.value.trim();
         if (!txt) {
@@ -2322,15 +2496,34 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
         try {
           await api.sendDirectMessage({ recipientId: g.user.id, body: `Replied to your story: ${txt}` });
           rInp.value = '';
+          syncReplyBar();
           rInp.blur();
           haptic('success');
           toast(`Reply sent to @${g.user.username}`);
         } catch (err) { toast(err.message); }
       };
-      rInp?.addEventListener('focus', () => pauseStory(false));
-      rInp?.addEventListener('blur', () => resumeStory());
+      rInp?.addEventListener('input', syncReplyBar);
+      rInp?.addEventListener('focus', () => { pauseStory(false); syncReplyBar(); });
+      rInp?.addEventListener('blur', () => { syncReplyBar(); resumeStory(); });
       $('#sv-reply-form', root)?.addEventListener('submit', e => { e.preventDefault(); sendReply(); });
-      $('#sv-send-btn', root)?.addEventListener('click', sendReply);
+
+      // Classic 3D Quick Emoji Reactions with floating burst feedback
+      quickRx?.addEventListener('click', async ev => {
+        const btn = ev.target.closest('[data-rx]');
+        if (!btn) return;
+        ev.stopPropagation();
+        const emoji = btn.dataset.rx;
+        haptic('medium');
+        const burst = document.createElement('span');
+        burst.className = 'sv-rx-burst';
+        burst.textContent = emoji;
+        $('#sv-media-frame', root)?.appendChild(burst);
+        setTimeout(() => burst.remove(), 820);
+        try {
+          await api.sendDirectMessage({ recipientId: g.user.id, body: `Reacted ${emoji} to your story` });
+          toast(`Sent ${emoji} to @${g.user.username}`);
+        } catch (err) { toast(err.message); }
+      });
 
       const likeBtn = $('#sv-like-btn', root);
       likeBtn?.addEventListener('click', async () => {
@@ -5318,9 +5511,12 @@ const ADJUST_TOOLS = [
 ];
 
 async function viewNew(t) {
+  const q = t.$;
   let mediaKind = null; // 'image' | 'video'
   let dest = 'post'; // 'post' | 'story'
+  let postStep = 1; // 1 = Edit (Crop/Ratio/Filters/Adjust), 2 = New Post (Caption/Location/Music/Tag/Share)
   let aspect = 'orig'; // 'orig' | '1:1' | '4:5' | '3:4' | '4:3' | '16:9' | '9:16'
+  let ratioMenuOpen = false;
   let returnTabIdx = 0;
   let slides = []; // [{ source, filter, edits, crop, thumbUrl }]
   let activeSlide = 0;
@@ -5329,177 +5525,184 @@ async function viewNew(t) {
   let edits = defaultEdits();
   let editorTab = 'filters';
   let activeAdj = 'brightness';
-  let tagMode = false;
   let tags = []; // [{ user, x, y }]
   let pickedMusic = null;
+  let storyCaption = '';
+  let storyEditorEl = null;
+  let storyFiltersOpen = false;
+  let storyCaptionOpen = false;
+  let sharingBusy = false;
   const crop = { zoom: 1, x: 0.5, y: 0.5 };
 
-  const saveIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
+  const saveIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
+  const filterIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" opacity=".7"/></svg>';
+  const swapIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16V4m0 0-3 3m3-3 3 3M17 8v12m0 0 3-3m-3 3-3-3"/></svg>';
+  const ratioIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9v2h2M17 15v-2h-2"/></svg>';
+  const musicIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
 
+  // ZERO obsolete #picker page! Only hidden inputs + calm loading state + 2-Step Feed Post Editor.
+  // Story editing launches its own immersive full-bleed 9:16 overlay (#story-editor) on top of the viewport.
   paint(t, `
     <div class="new-post">
-      <div class="picker" id="picker">
-        <input type="file" id="file" accept="image/*,video/*" multiple hidden>
-        <input type="file" id="add-slide-file" accept="image/*" multiple hidden>
-        <input type="file" id="cam-file" accept="image/*" capture="environment" hidden>
-        <div class="empty-icon">${ICON.camera}</div>
-        <b>Share photos, carousels, or 15s video</b>
-        <span class="muted">Shoot in any ratio, post to feed or Story, or save straight to Photos.</span>
-        <div style="display:flex;gap:10px;margin-top:8px">
-          <button type="button" class="btn primary" id="pick-cam">Open Camera</button>
-          <button type="button" class="btn" id="pick-lib">Photo / Video Library</button>
-        </div>
-        <div class="picker-pills">
-          <span class="picker-pill">Any Aspect Ratio</span>
-          <span class="picker-pill">Post or Story</span>
-          <span class="picker-pill">15s Video</span>
-          <span class="picker-pill">16 Filters</span>
-        </div>
+      <input type="file" id="file" accept="image/*,video/*" multiple hidden>
+      <input type="file" id="add-slide-file" accept="image/*" multiple hidden>
+      <input type="file" id="cam-file" accept="image/*" capture="environment" hidden>
+
+      <div class="studio-standby" id="studio-standby" hidden>
+        <div class="spinner"></div>
+        <span>Preparing darkroom…</span>
       </div>
 
-      <div id="editor" hidden>
-        <!-- Destination Switcher (Feed Post vs Your Story | Save to Photos) — Cancel sits cleanly top-left on the leather bar! -->
-        <div class="studio-dest-bar">
-          <div class="segmented" id="dest-mode">
-            <button type="button" data-dest="post" aria-pressed="true">Feed Post</button>
-            <button type="button" data-dest="story" aria-pressed="false">Your Story</button>
-          </div>
-          <button type="button" class="studio-save-btn" id="save-photos" title="Save to Photos">${saveIconSvg}<span>Save</span></button>
-        </div>
+      <div id="post-editor" class="post-editor" hidden>
+        <!-- STEP 1: Calm Visual Darkroom (Preview + Subtle Corner Tools + Filters / Adjust) -->
+        <div id="pe-step1" class="pe-step1">
+          <div class="pe-stage-wrap">
+            <div class="crop-wrap" id="crop-wrap">
+              <canvas id="preview" width="600" height="600"></canvas>
+              <video id="vid-preview" playsinline loop muted hidden></video>
+              <div class="crop-grid"></div>
+              <div class="ba-badge" id="ba-badge" hidden>Original</div>
+            </div>
 
-        <div class="crop-wrap" id="crop-wrap">
-          <canvas id="preview" width="600" height="600"></canvas>
-          <video id="vid-preview" playsinline loop muted hidden></video>
-          <div class="crop-grid"></div>
-          <div class="ba-badge" id="ba-badge" hidden>Original</div>
-          <div class="tag-layer" id="edit-tag-layer"></div>
-        </div>
+            <!-- Subtle Floating Corner Controls (uncluttered, never crowding the preview!) -->
+            <button type="button" class="pe-float-btn top-left" id="pe-to-story" title="Switch to Story Editor">
+              ${swapIconSvg}<span>Story</span>
+            </button>
+            <button type="button" class="pe-float-btn bot-left" id="pe-ratio-toggle" title="Change aspect ratio">
+              ${ratioIconSvg}<span id="pe-ratio-lbl">Orig</span>
+            </button>
+            <div class="pe-float-right">
+              <button type="button" class="pe-float-btn icon-only" id="save-photos" aria-label="Save to Photos" title="Save to Photos">${saveIconSvg}</button>
+              <button type="button" class="pe-float-btn icon-only" id="pe-add-slide" aria-label="Add carousel photo" title="Add carousel photo">+</button>
+            </div>
 
-        <!-- Aspect Ratio Picker (Any ratio for posts; grids always stay 1:1 square) -->
-        <div class="aspect-strip" id="aspect-strip">
-          <span class="aspect-strip-lbl">Ratio</span>
-          ${ASPECT_PRESETS.map(a => `<button type="button" class="aspect-pill ${a.key === 'orig' ? 'on' : ''}" data-ar="${a.key}">${a.label}</button>`).join('')}
-        </div>
-
-        <div class="slide-tray" id="slide-tray" hidden></div>
-        <div class="tag-hint" id="tag-hint" hidden>Tap anywhere on the photo to tag someone (tap × to remove)</div>
-
-        <!-- Photo quick studio toolbar -->
-        <div id="photo-controls">
-          <div class="studio-bar">
-            <button type="button" class="tool-toggle" id="t-rotate">${ICON.rotate}<span>Rotate</span></button>
-            <button type="button" class="tool-toggle" id="t-glow">${ICON.sun}<span>Glow</span></button>
-            <button type="button" class="tool-toggle" id="t-tilt">${ICON.drop}<span id="t-tilt-lbl">Tilt-Shift</span></button>
-            <button type="button" class="tool-toggle" id="t-frame">${ICON.frame}<span>Frame</span></button>
-            <button type="button" class="tool-toggle" id="t-tag">${ICON.personTag}<span id="t-tag-lbl">Tag</span></button>
-          </div>
-          <div class="zoom-row">
-            <span>Zoom</span>
-            <input type="range" id="zoom" min="1" max="3" step="0.01" value="1">
-            <span class="val" id="zoom-val">1.0×</span>
-          </div>
-          <div class="editor-mode-tabs">
-            <div class="segmented" id="ed-mode">
-              <button type="button" data-tab="filters" aria-pressed="true">Filters (16)</button>
-              <button type="button" data-tab="adjust">Adjust</button>
+            <!-- Collapsible Compact Aspect Ratio Strip (only appears when user taps the Ratio pill!) -->
+            <div class="pe-ratio-pop" id="aspect-strip" hidden>
+              ${ASPECT_PRESETS.map(a => `<button type="button" class="aspect-pill ${a.key === 'orig' ? 'on' : ''}" data-ar="${a.key}">${a.label}</button>`).join('')}
             </div>
           </div>
-          <div id="panel-filters">
-            <div class="filters" id="filters"></div>
-            <div class="zoom-row" id="strength-row" hidden>
-              <span>Filter Strength</span>
-              <input type="range" id="strength" min="0" max="100" step="1" value="100">
-              <span class="val" id="strength-val">100%</span>
+
+          <!-- Carousel Slide Tray: ONLY visible when user has 2+ slides -->
+          <div class="slide-tray" id="slide-tray" hidden></div>
+
+          <!-- Calm Bottom Darkroom Deck -->
+          <div class="pe-deck">
+            <div id="photo-controls">
+              <div class="editor-mode-tabs">
+                <div class="segmented" id="ed-mode">
+                  <button type="button" data-tab="filters" aria-pressed="true">Filters</button>
+                  <button type="button" data-tab="adjust">Adjust</button>
+                </div>
+              </div>
+              <div id="panel-filters">
+                <div class="filters" id="filters"></div>
+                <div class="zoom-row" id="strength-row" hidden>
+                  <span>Strength</span>
+                  <input type="range" id="strength" min="0" max="100" step="1" value="100">
+                  <span class="val" id="strength-val">100%</span>
+                </div>
+              </div>
+              <div id="panel-adjust" hidden>
+                <div class="studio-bar">
+                  <button type="button" class="tool-toggle" id="t-rotate">${ICON.rotate}<span>Rotate</span></button>
+                  <button type="button" class="tool-toggle" id="t-glow">${ICON.sun}<span>Glow</span></button>
+                  <button type="button" class="tool-toggle" id="t-tilt">${ICON.drop}<span id="t-tilt-lbl">Tilt-Shift</span></button>
+                  <button type="button" class="tool-toggle" id="t-frame">${ICON.frame}<span>Frame</span></button>
+                </div>
+                <div class="adjust-tray" id="adjust-tray"></div>
+                <div class="zoom-row">
+                  <span id="adj-label">Brightness</span>
+                  <input type="range" id="adj-slider" min="-100" max="100" step="1" value="0">
+                  <span class="val" id="adj-val">0</span>
+                  <button type="button" class="link-btn" id="adj-reset" style="font-size:11px">Reset</button>
+                </div>
+                <div class="zoom-row">
+                  <span>Zoom</span>
+                  <input type="range" id="zoom" min="1" max="3" step="0.01" value="1">
+                  <span class="val" id="zoom-val">1.0×</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div id="panel-adjust" hidden>
-            <div class="adjust-tray" id="adjust-tray"></div>
-            <div class="zoom-row">
-              <span id="adj-label">Brightness</span>
-              <input type="range" id="adj-slider" min="-100" max="100" step="1" value="0">
-              <span class="val" id="adj-val">0</span>
-              <button type="button" class="link-btn" id="adj-reset" style="font-size:11px">Reset</button>
+
+            <div id="video-controls" hidden>
+              <div class="zoom-row">
+                <span>Cover Frame</span>
+                <input type="range" id="vid-cover" min="0" max="15" step="0.1" value="0">
+                <span class="val" id="vid-dur">0s</span>
+              </div>
+              <div class="filters" id="vid-filters"></div>
             </div>
           </div>
         </div>
 
-        <!-- Video controls -->
-        <div id="video-controls" hidden>
-          <div class="zoom-row">
-            <span>Cover Frame</span>
-            <input type="range" id="vid-cover" min="0" max="15" step="0.1" value="0">
-            <span class="val" id="vid-dur">0s</span>
-          </div>
-          <div class="filters" id="vid-filters"></div>
-        </div>
-
-        <div class="post-fields">
-          <div id="post-music-slot">
-            <button type="button" class="btn sm" id="add-post-music">♪ Add Music</button>
-          </div>
-          <div id="story-only-fields" hidden>
-            <label class="toggle-row" style="padding:4px 0">
-              <span>Close Friends Only<small>Share with a green ring to your Close Friends list</small></span>
-              <input type="checkbox" class="ios-switch" id="studio-story-cf">
-            </label>
-          </div>
-          <div id="post-only-fields">
-            <input type="text" id="location" maxlength="80" placeholder="Add location (city, neighborhood, or place)" autocomplete="off">
-            <div id="loc-ac"></div>
-            <div class="loc-quick" id="loc-quick" style="margin-top:8px">
-              <button type="button" id="loc-detect" style="border-color:var(--accent-2);color:var(--accent-2);font-weight:bold">📍 Current Location</button>
+        <!-- STEP 2: Clean 2014 "New Post" Details Screen -->
+        <div id="pe-step2" class="pe-step2" hidden>
+          <div class="pe-details-head">
+            <button type="button" class="pe-summary-thumb" id="pe-summary-thumb" title="Back to Edit">
+              <img id="pe-thumb-img" src="${BLANK_PX}" alt="">
+              <span class="pe-thumb-badge" id="pe-thumb-badge" hidden></span>
+            </button>
+            <div class="pe-caption-col">
+              <textarea id="caption" maxlength="2200" placeholder="Write a caption… add #hashtags or @mentions"></textarea>
             </div>
           </div>
-          <textarea id="caption" maxlength="2200" placeholder="Write a caption… add #hashtags or @mentions"></textarea>
-          <div id="cap-ac"></div>
-        </div>
+          <div id="cap-ac" style="padding:0 12px"></div>
 
-        <div class="upload-bar" id="upload-bar" hidden><i></i></div>
-        <div class="studio-actions-row">
-          <button type="button" class="btn" id="studio-retake">Camera</button>
-          <button type="button" class="btn" id="change">Library</button>
-          <button type="button" class="btn primary" id="share">Share Post</button>
+          <div class="pe-rows-card">
+            <div class="pe-row-block">
+              <div class="pe-row-head">
+                <span class="pe-row-ico">${ICON.pin}</span>
+                <input type="text" id="location" class="pe-row-input" maxlength="80" placeholder="Add Location" autocomplete="off">
+                <button type="button" class="btn sm" id="loc-detect">Current</button>
+              </div>
+              <div id="loc-ac"></div>
+              <div class="loc-quick" id="loc-quick"></div>
+            </div>
+
+            <div class="pe-row-block" id="post-music-row">
+              <div id="post-music-slot"></div>
+            </div>
+
+            <button type="button" class="pe-row-btn" id="pe-tag-row">
+              <span class="pe-row-ico">${ICON.personTag}</span>
+              <span class="pe-row-lbl">Tag People</span>
+              <span class="pe-row-meta" id="pe-tag-meta"></span>
+              <span class="pe-row-chev">›</span>
+            </button>
+          </div>
+
+          <div class="upload-bar" id="upload-bar" hidden><i></i></div>
+          <div class="pe-share-foot">
+            <button type="button" class="btn primary wide" id="share">Share Post</button>
+          </div>
         </div>
       </div>
     </div>`);
 
-  const fileInput = $('#file');
-  const addSlideInput = $('#add-slide-file');
-  const camInput = $('#cam-file');
-  const preview = $('#preview');
-  const vidPreview = $('#vid-preview');
-  const wrap = $('#crop-wrap');
+  const fileInput = q('#file');
+  const addSlideInput = q('#add-slide-file');
+  const camInput = q('#cam-file');
+  const preview = q('#preview');
+  const vidPreview = q('#vid-preview');
+  const wrap = q('#crop-wrap');
   let raf = 0, showingOriginal = false;
 
   const activeAspect = () => (dest === 'story' ? '9:16' : aspect);
 
-  const syncDestUI = () => {
-    const isStory = dest === 'story';
-    document.querySelectorAll('#dest-mode button').forEach(b => {
-      b.setAttribute('aria-pressed', String(b.dataset.dest === dest));
-    });
-    $('#post-only-fields').hidden = isStory;
-    $('#story-only-fields').hidden = !isStory;
-    $('#aspect-strip').hidden = isStory;
-    $('#t-tag').hidden = isStory;
-    if (isStory && tagMode) {
-      tagMode = false;
-      wrap.classList.remove('tag-mode');
-      $('#tag-hint').hidden = true;
+  const destroyStoryEditor = () => {
+    if (storyEditorEl) {
+      storyEditorEl.remove();
+      storyEditorEl = null;
     }
-    $('#edit-tag-layer').hidden = isStory;
-    $('#caption').placeholder = isStory ? 'Add a story caption…' : 'Write a caption… add #hashtags or @mentions';
-    $('#share').textContent = isStory ? 'Share to Story' : 'Share Post';
-    if (mediaKind) {
-      t.setTopAction(isStory ? 'Share Story' : 'Share', () => $('#share')?.click());
-    }
-    renderSlideTray();
-    if (mediaKind === 'image') draw();
-    else if (mediaKind === 'video') syncVideoPreviewAspect();
+    storyFiltersOpen = false;
+    storyCaptionOpen = false;
   };
 
   const syncAspectUI = () => {
-    document.querySelectorAll('#aspect-strip .aspect-pill').forEach(b => {
+    const preset = ASPECT_PRESETS.find(a => a.key === aspect) || ASPECT_PRESETS[0];
+    const lbl = q('#pe-ratio-lbl');
+    if (lbl) lbl.textContent = preset.label;
+    q('#aspect-strip')?.querySelectorAll('.aspect-pill').forEach(b => {
       b.classList.toggle('on', b.dataset.ar === aspect);
     });
   };
@@ -5517,236 +5720,59 @@ async function viewNew(t) {
     }
   };
 
-  const resetEditor = ({ goBack = false } = {}) => {
-    try { vidPreview.pause(); } catch {}
-    mediaKind = null;
-    slides = [];
-    source = null;
-    videoFile = null;
-    videoDuration = 0;
-    filter = 'normal';
-    edits = defaultEdits();
-    tags = [];
-    tagMode = false;
-    pickedMusic = null;
-    dest = 'post';
-    aspect = 'orig';
-    Object.assign(crop, { zoom: 1, x: 0.5, y: 0.5 });
-    $('#editor').hidden = true;
-    $('#picker').hidden = false;
-    $('#upload-bar').hidden = true;
-    $('#caption').value = '';
-    $('#location').value = '';
-    $('#studio-story-cf').checked = false;
-    renderMusicSlot();
-    syncAspectUI();
-    syncDestUI();
-    t.setTopAction(null);
-    if (goBack) {
-      const targetTab = (returnTabIdx >= 0 && returnTabIdx !== 2 && returnTabIdx <= 4) ? returnTabIdx : 0;
-      clearNavStackImmediate();
-      selectTab(targetTab, { animate: true, syncUrl: true });
-    }
-  };
-
-  let pendingGalleryDest = null;
-
-  const openNativeOrWebLibrary = async ({ allowMulti = true, targetDest = null } = {}) => {
-    pendingGalleryDest = targetDest;
-    // 1. iOS v3.0+ Headless PhotoKit -> Retrogram OTA Leather & Polaroid Gallery!
-    if (hasNativeCap('photokit') && typeof window.__rgOpenHeadlessPhotoKit === 'function') {
-      const pkRes = await window.__rgOpenHeadlessPhotoKit({ allowMulti });
-      if (pkRes) {
-        if (pkRes.kind === 'camera') {
-          launchCameraOverlay(returnTabIdx, { defaultDest: targetDest || 'post', defaultAspect: '9:16' });
-        } else if (pkRes.kind === 'files' && pkRes.files?.length) {
-          if (targetDest) { dest = targetDest; syncDestUI(); }
-          await handlePickedFiles(pkRes.files, { keepDest: !!targetDest });
-        }
-        pendingGalleryDest = null;
-        return;
-      }
-    }
-    // 2. Older iOS v2.5/v2.6 standalone Swift Gallery Picker
-    const nativeRes = await openNativeGalleryPicker({ allowMulti });
-    if (nativeRes) {
-      if (nativeRes.kind === 'camera') {
-        launchCameraOverlay(returnTabIdx, { defaultDest: targetDest || 'post', defaultAspect: '9:16' });
-      } else if (nativeRes.kind === 'files' && nativeRes.files?.length) {
-        if (targetDest) { dest = targetDest; syncDestUI(); }
-        await handlePickedFiles(nativeRes.files, { keepDest: !!targetDest });
-      }
-      pendingGalleryDest = null;
-      return;
-    }
-    fileInput.click();
-  };
-
-  const launchCameraOverlay = (fromTab = activeTabIdx, { defaultDest = null, defaultAspect = '9:16' } = {}) => {
-    stopAllMusic();
-    if (fromTab !== 2) returnTabIdx = fromTab;
-    openRetrogramCamera({
-      allowVideo: true,
-      defaultAspect: defaultAspect || '9:16',
-      fallbackThumbUrl: latestUserPhotoUrl,
-      onCapture: async ({ file, kind, filter: camFlt, aspect: camAspect }) => {
-        if (activeTabIdx !== 2 || navStack.length > 0) {
-          clearNavStackImmediate();
-          selectTab(2, { animate: false, syncUrl: true });
-        }
-        dest = defaultDest || 'post';
-        aspect = dest === 'story' ? '9:16' : (camAspect || '9:16');
-        syncAspectUI();
-        await handlePickedFiles([file], { keepAspect: true, keepDest: true });
-        if (camFlt && camFlt !== 'normal' && FILTERS[camFlt]) {
-          filter = camFlt;
-          if (kind === 'image' && slides[0]) {
-            slides[0].filter = camFlt;
-            activateSlide(0);
-          } else if (kind === 'video') {
-            vidPreview.style.filter = filterToCss(camFlt);
-            buildVideoFilterStrip();
-          }
-        }
-      },
-      onLibrary: () => {
-        openNativeOrWebLibrary({ allowMulti: defaultDest !== 'story', targetDest: defaultDest });
-      },
-      onCancel: () => {
-        if (!mediaKind && activeTabIdx === 2) {
-          const targetTab = (returnTabIdx >= 0 && returnTabIdx !== 2 && returnTabIdx <= 4) ? returnTabIdx : 0;
-          selectTab(targetTab, { animate: false, syncUrl: true });
-        }
-      },
-      onSystemFallback: () => camInput.click(),
-    });
-  };
-
-  newStudioCtrl = {
-    openCamera: launchCameraOverlay,
-    openLibrary: (fromTab = activeTabIdx, opts = {}) => {
-      if (fromTab !== 2) returnTabIdx = fromTab;
-      openNativeOrWebLibrary(opts);
-    },
-    loadPickedFiles: async (files, { targetDest = 'post' } = {}) => {
-      dest = targetDest;
-      await handlePickedFiles(files, { keepDest: true });
-    },
-    hasMedia: () => !!mediaKind,
-  };
-
-  const renderMusicSlot = () => {
-    const slot = $('#post-music-slot');
-    if (!slot) return;
-    if (!pickedMusic) {
-      slot.innerHTML = '<button type="button" class="btn sm" id="add-post-music">♪ Add Music</button>';
-      $('#add-post-music', slot).addEventListener('click', () => {
-        openMusicPickerModal(tr => { pickedMusic = tr; renderMusicSlot(); });
-      });
+  const syncPostStepUI = () => {
+    if (!mediaKind || dest !== 'post') return;
+    q('#pe-step1').hidden = postStep !== 1;
+    q('#pe-step2').hidden = postStep !== 2;
+    q('#pe-add-slide').hidden = mediaKind !== 'image' || slides.length >= 10;
+    q('#pe-tag-row').hidden = mediaKind !== 'image';
+    if (postStep === 1) {
+      t.setTitle('Edit');
+      t.setTopLeftAction('Cancel', cancelStudio);
+      t.setTopAction('Next', () => goToPostStep(2));
     } else {
-      slot.innerHTML = `<div class="music-picked">
-        <img src="${esc(pickedMusic.artworkUrl || DEFAULT_AVATAR)}" width="32" height="32" style="border-radius:4px;object-fit:cover;flex:none" alt="">
-        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>♪ ${esc(pickedMusic.track)}</b> — ${esc(pickedMusic.artist)}</span>
-        <button type="button" class="link-btn" id="rm-post-music" style="color:var(--like)">Remove</button>
-      </div>`;
-      $('#rm-post-music', slot).addEventListener('click', () => { pickedMusic = null; renderMusicSlot(); });
+      t.setTitle('New Post');
+      t.setTopLeftAction('Back', () => goToPostStep(1));
+      t.setTopAction('Share', () => q('#share')?.click());
+      // Render crisp Polaroid summary thumbnail for Step 2
+      const thumbEl = q('#pe-thumb-img');
+      const badgeEl = q('#pe-thumb-badge');
+      if (mediaKind === 'image' && source && thumbEl) {
+        saveCurrentSlide();
+        const cv = renderFrame(source, 240, filter, crop, edits, '1:1');
+        thumbEl.src = cv.toDataURL('image/jpeg', 0.82);
+        if (badgeEl) {
+          badgeEl.hidden = slides.length <= 1;
+          badgeEl.textContent = `1/${slides.length}`;
+        }
+      } else if (mediaKind === 'video' && thumbEl) {
+        try {
+          const poster = renderVideoPoster(vidPreview, 240, filter, '1:1');
+          thumbEl.src = poster.toDataURL('image/jpeg', 0.8);
+        } catch {}
+        if (badgeEl) {
+          badgeEl.hidden = false;
+          badgeEl.textContent = `${Math.max(1, Math.round(videoDuration))}s`;
+        }
+      }
+      renderTagMeta();
+      renderMusicSlot();
     }
   };
-  renderMusicSlot();
 
-  const saveCurrentSlide = () => {
-    if (slides[activeSlide]) {
-      slides[activeSlide].filter = filter;
-      slides[activeSlide].edits = { ...edits };
-      slides[activeSlide].crop = { ...crop };
-    }
-  };
-
-  const renderSlideTray = () => {
-    const tray = $('#slide-tray');
-    if (dest === 'story' || mediaKind !== 'image' || !slides.length) { tray.hidden = true; return; }
-    tray.hidden = false;
-    tray.innerHTML = slides.map((sl, i) => `
-      <div class="slide-thumb ${i === activeSlide ? 'on' : ''}" data-sidx="${i}">
-        <img src="${sl.thumbUrl}" alt="">
-        ${slides.length > 1 ? `<button type="button" class="slide-rm" data-srm="${i}" aria-label="Remove">×</button>` : ''}
-      </div>`).join('')
-      + (slides.length < 10 ? `<button type="button" class="slide-thumb" id="add-more-slide" style="display:flex;align-items:center;justify-content:center;color:var(--accent-2);font-size:22px;background:var(--card)" title="Add another photo for carousel">+</button>` : '');
-  };
-
-  const activateSlide = idx => {
-    saveCurrentSlide();
-    activeSlide = Math.max(0, Math.min(slides.length - 1, idx));
-    const sl = slides[activeSlide];
-    if (!sl) return;
-    source = sl.source;
-    filter = sl.filter;
-    edits = { ...sl.edits };
-    Object.assign(crop, sl.crop);
-    $('#zoom').value = crop.zoom; $('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
-    $('#strength-row').hidden = filter === 'normal';
-    $('#strength').value = edits.strength ?? 100;
-    $('#strength-val').textContent = `${edits.strength ?? 100}%`;
-    $('#t-glow').classList.toggle('on', edits.glow > 0);
-    $('#t-tilt').classList.toggle('on', edits.tiltShift !== 'off');
-    $('#t-tilt-lbl').textContent = edits.tiltShift === 'off' ? 'Tilt-Shift' : edits.tiltShift === 'radial' ? 'Radial' : 'Linear';
-    $('#t-frame').classList.toggle('on', !!edits.frame);
-    renderSlideTray();
-    draw();
-    buildFilterStrip();
-    buildAdjustTray();
-  };
-
-  $('#slide-tray').addEventListener('click', e => {
-    if (e.target.closest('#add-more-slide')) { addSlideInput.click(); return; }
-    const rm = e.target.closest('[data-srm]');
-    if (rm) {
-      e.stopPropagation();
-      const idx = +rm.dataset.srm;
-      slides.splice(idx, 1);
-      if (activeSlide >= slides.length) activeSlide = slides.length - 1;
-      activateSlide(activeSlide);
-      return;
-    }
-    const th = e.target.closest('[data-sidx]');
-    if (th) activateSlide(+th.dataset.sidx);
-  });
-
-  $('#pick-lib').addEventListener('click', () => openNativeOrWebLibrary({ allowMulti: dest !== 'story', targetDest: dest }));
-  $('#pick-cam').addEventListener('click', () => launchCameraOverlay(returnTabIdx));
-  $('#studio-retake').addEventListener('click', () => launchCameraOverlay(returnTabIdx));
-  const cancelStudio = () => {
+  const goToPostStep = step => {
     haptic('light');
-    resetEditor({ goBack: true });
+    postStep = step;
+    ratioMenuOpen = false;
+    const strip = q('#aspect-strip');
+    if (strip) strip.hidden = true;
+    syncPostStepUI();
+    if (t.el) t.el.scrollTop = 0;
   };
-  // Consistent native iOS placement: Cancel always sits top-left on the leather header bar in Share!
-  t.setTopLeftAction('Cancel', cancelStudio);
 
-  $('#dest-mode').addEventListener('click', e => {
-    const b = e.target.closest('button[data-dest]');
-    if (!b || b.dataset.dest === dest) return;
-    haptic('light');
-    dest = b.dataset.dest;
-    syncDestUI();
-  });
-
-  $('#aspect-strip').addEventListener('click', e => {
-    const b = e.target.closest('button[data-ar]');
-    if (!b) return;
-    haptic('light');
-    aspect = b.dataset.ar;
-    syncAspectUI();
-    if (mediaKind === 'image') { draw(); buildFilterStrip(); }
-    else if (mediaKind === 'video') syncVideoPreviewAspect();
-  });
-
-  // Save current filtered photo or video straight to native Photos app!
-  $('#save-photos').addEventListener('click', async e => {
+  const saveCurrentMediaToPhotos = async (btn = null) => {
     if (!mediaKind) return;
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    const lbl = $('span', btn);
-    if (lbl) lbl.textContent = 'Saving…';
+    if (btn) btn.disabled = true;
     try {
       let outBlob, filename;
       if (mediaKind === 'video') {
@@ -5767,12 +5793,582 @@ async function viewNew(t) {
     } catch (err) {
       toast(err.message || 'Could not save media.');
     } finally {
-      btn.disabled = false;
-      if (lbl) lbl.textContent = 'Save';
+      if (btn) btn.disabled = false;
     }
+  };
+
+  // ---------- Full-Bleed 9:16 Immersive Story Editor (Instagram-inspired UX in Retrogram theme!) ----------
+  const openFullBleedStoryEditor = () => {
+    destroyStoryEditor();
+    dest = 'story';
+    q('#post-editor').hidden = true;
+    q('#studio-standby').hidden = true;
+
+    const me = api.currentUser();
+    const el = document.createElement('div');
+    el.className = 'story-editor';
+    el.id = 'story-editor';
+    el.innerHTML = `
+      <div class="se-frame" id="se-frame">
+        <canvas id="se-canvas" width="540" height="960" ${mediaKind === 'video' ? 'hidden' : ''}></canvas>
+        <video id="se-video" playsinline autoplay loop muted ${mediaKind !== 'video' ? 'hidden' : ''}></video>
+
+        <div class="se-top">
+          <div class="se-top-left">
+            <button type="button" class="se-btn icon-only" id="se-cancel" aria-label="Cancel">×</button>
+            <button type="button" class="se-btn se-swap-btn" id="se-to-post">${swapIconSvg}<span>Post</span></button>
+          </div>
+          <div class="se-top-right">
+            <button type="button" class="se-btn icon-only" id="se-aa" aria-label="Add caption" title="Add caption"><b>Aa</b></button>
+            <button type="button" class="se-btn icon-only" id="se-music" aria-label="Add music" title="Add music">${musicIconSvg}</button>
+            <button type="button" class="se-btn icon-only" id="se-filter" aria-label="Filters" title="Filters">${filterIconSvg}</button>
+            <button type="button" class="se-btn icon-only" id="se-save" aria-label="Save to Photos" title="Save to Photos">${saveIconSvg}</button>
+          </div>
+        </div>
+
+        <div class="se-music-chip" id="se-music-chip" hidden></div>
+        <div class="se-caption-preview" id="se-caption-preview" hidden></div>
+
+        <div class="se-cap-overlay" id="se-cap-overlay" hidden>
+          <div class="se-cap-box">
+            <textarea id="se-cap-input" maxlength="160" rows="2" placeholder="Add a story caption…"></textarea>
+            <div class="se-cap-acts">
+              <button type="button" class="se-btn" id="se-cap-clear">Clear</button>
+              <button type="button" class="se-btn primary" id="se-cap-done">Done</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="se-filter-drawer" id="se-filter-drawer" hidden>
+          <div class="filters se-filters" id="se-filters"></div>
+        </div>
+      </div>
+
+      <div class="se-dock">
+        <button type="button" class="se-share-btn primary" id="se-share-story">
+          ${avatar(me, 24)}<span>Your Story</span>
+        </button>
+        <button type="button" class="se-share-btn cf" id="se-share-cf">
+          <span class="se-cf-star">★</span><span>Close Friends</span>
+        </button>
+      </div>`;
+    document.body.appendChild(el);
+    storyEditorEl = el;
+
+    const seCanvas = $('#se-canvas', el);
+    const seVideo = $('#se-video', el);
+    const seFiltersEl = $('#se-filters', el);
+    const seFilterDrawer = $('#se-filter-drawer', el);
+    const seCapOverlay = $('#se-cap-overlay', el);
+    const seCapInput = $('#se-cap-input', el);
+    const seCapPreview = $('#se-caption-preview', el);
+    const seMusicChip = $('#se-music-chip', el);
+
+    const drawStoryCanvas = () => {
+      if (mediaKind !== 'image' || !source || !seCanvas) return;
+      const cv = renderFrame(source, 540, filter, crop, edits, '9:16');
+      if (seCanvas.width !== cv.width || seCanvas.height !== cv.height) {
+        seCanvas.width = cv.width;
+        seCanvas.height = cv.height;
+      }
+      seCanvas.getContext('2d').drawImage(cv, 0, 0);
+    };
+
+    const syncStoryMusicChip = () => {
+      $('#se-music', el)?.classList.toggle('on', !!pickedMusic);
+      if (!pickedMusic) {
+        seMusicChip.hidden = true;
+        seMusicChip.innerHTML = '';
+        stopAllMusic();
+        return;
+      }
+      seMusicChip.hidden = false;
+      seMusicChip.innerHTML = `
+        <button type="button" class="se-music-pill" id="se-mus-toggle">♪ ${esc(pickedMusic.track)}${pickedMusic.artist ? ` — ${esc(pickedMusic.artist)}` : ''}</button>
+        <button type="button" class="se-music-x" id="se-mus-rm" aria-label="Remove music">×</button>`;
+      const pill = $('#se-mus-toggle', seMusicChip);
+      if (pickedMusic.previewUrl && mediaKind !== 'video') {
+        autoPlayMusic(
+          pickedMusic.previewUrl,
+          pill,
+          `<span class="eq-bars"><i></i><i></i><i></i></span> ${esc(pickedMusic.track)}${pickedMusic.artist ? ` — ${esc(pickedMusic.artist)}` : ''}`,
+          `♪ ${pickedMusic.track}${pickedMusic.artist ? ` — ${pickedMusic.artist}` : ''}`,
+          'story:editor',
+          { forceUnmute: true, meta: { track: pickedMusic.track, artist: pickedMusic.artist, musicObj: pickedMusic } }
+        );
+      }
+      pill?.addEventListener('click', () => {
+        if (!pickedMusic?.previewUrl) return;
+        toggleMusicPreview(
+          pickedMusic.previewUrl,
+          pill,
+          `<span class="eq-bars"><i></i><i></i><i></i></span> ${esc(pickedMusic.track)}${pickedMusic.artist ? ` — ${esc(pickedMusic.artist)}` : ''}`,
+          `♪ ${pickedMusic.track}${pickedMusic.artist ? ` — ${pickedMusic.artist}` : ''}`,
+          { meta: { track: pickedMusic.track, artist: pickedMusic.artist, musicObj: pickedMusic }, source: 'story:editor' }
+        );
+      });
+      $('#se-mus-rm', seMusicChip)?.addEventListener('click', () => {
+        haptic('light');
+        pickedMusic = null;
+        syncStoryMusicChip();
+      });
+    };
+
+    const syncStoryCaptionUI = () => {
+      const txt = storyCaption.trim();
+      $('#se-aa', el)?.classList.toggle('on', !!txt);
+      seCapPreview.hidden = !txt || storyCaptionOpen;
+      seCapPreview.textContent = txt;
+    };
+
+    const buildStoryFilters = () => {
+      seFiltersEl.innerHTML = '';
+      if (mediaKind === 'video') {
+        seFiltersEl.innerHTML = Object.entries(FILTERS).map(([key, f]) => `
+          <button type="button" class="rg-cam-flt-chip ${key === filter ? 'on' : ''}" data-sf="${key}">${f.label}</button>`).join('');
+      } else if (source) {
+        for (const [key, f] of Object.entries(FILTERS)) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'filter' + (key === filter ? ' on' : '');
+          b.dataset.sf = key;
+          b.append(renderSquare(source, 96, key, crop));
+          b.insertAdjacentHTML('beforeend', `<span>${f.label}</span>`);
+          seFiltersEl.append(b);
+        }
+      }
+    };
+
+    if (mediaKind === 'video' && videoFile) {
+      seVideo.src = vidPreview.src;
+      seVideo.style.filter = filterToCss(filter);
+      seVideo.play().catch(() => {});
+    } else {
+      drawStoryCanvas();
+      bindPanPinch($('#se-frame', el), () => (mediaKind === 'image' ? source : null), crop, drawStoryCanvas, null, e =>
+        !!e.target.closest('.se-top, .se-cap-overlay, .se-filter-drawer, .se-music-chip, button, textarea'));
+    }
+    buildStoryFilters();
+    syncStoryCaptionUI();
+    syncStoryMusicChip();
+
+    $('#se-cancel', el).addEventListener('click', () => {
+      stopAllMusic();
+      destroyStoryEditor();
+      cancelStudio();
+    });
+    $('#se-to-post', el).addEventListener('click', () => {
+      haptic('light');
+      stopAllMusic();
+      destroyStoryEditor();
+      dest = 'post';
+      postStep = 1;
+      q('#caption').value = storyCaption;
+      if (activeTabIdx !== 2 || navStack.length > 0) {
+        clearNavStackImmediate();
+        selectTab(2, { animate: false, syncUrl: true });
+      }
+      q('#post-editor').hidden = false;
+      syncAspectUI();
+      syncPostStepUI();
+      renderSlideTray();
+      if (mediaKind === 'image') { draw(); buildFilterStrip(); buildAdjustTray(); }
+      else if (mediaKind === 'video') { vidPreview.style.filter = filterToCss(filter); syncVideoPreviewAspect(); buildVideoFilterStrip(); }
+    });
+    $('#se-aa', el).addEventListener('click', () => {
+      haptic('light');
+      storyFiltersOpen = false;
+      seFilterDrawer.hidden = true;
+      $('#se-filter', el)?.classList.remove('on');
+      storyCaptionOpen = !storyCaptionOpen;
+      seCapOverlay.hidden = !storyCaptionOpen;
+      if (storyCaptionOpen) {
+        seCapInput.value = storyCaption;
+        seCapInput.focus();
+      }
+      syncStoryCaptionUI();
+    });
+    seCapPreview.addEventListener('click', () => $('#se-aa', el)?.click());
+    $('#se-cap-clear', el).addEventListener('click', () => {
+      storyCaption = '';
+      seCapInput.value = '';
+      storyCaptionOpen = false;
+      seCapOverlay.hidden = true;
+      syncStoryCaptionUI();
+    });
+    $('#se-cap-done', el).addEventListener('click', () => {
+      storyCaption = seCapInput.value.trim();
+      storyCaptionOpen = false;
+      seCapOverlay.hidden = true;
+      syncStoryCaptionUI();
+    });
+    $('#se-music', el).addEventListener('click', () => {
+      haptic('light');
+      openMusicPickerModal(tr => {
+        pickedMusic = tr;
+        syncStoryMusicChip();
+      });
+    });
+    $('#se-filter', el).addEventListener('click', () => {
+      haptic('light');
+      storyCaptionOpen = false;
+      seCapOverlay.hidden = true;
+      storyFiltersOpen = !storyFiltersOpen;
+      seFilterDrawer.hidden = !storyFiltersOpen;
+      $('#se-filter', el)?.classList.toggle('on', storyFiltersOpen);
+      syncStoryCaptionUI();
+    });
+    seFiltersEl.addEventListener('click', e => {
+      const b = e.target.closest('[data-sf]');
+      if (!b) return;
+      haptic('light');
+      filter = b.dataset.sf;
+      if (slides[activeSlide]) slides[activeSlide].filter = filter;
+      seFiltersEl.querySelectorAll('[data-sf]').forEach(x => x.classList.toggle('on', x === b));
+      if (mediaKind === 'image') drawStoryCanvas();
+      else seVideo.style.filter = filterToCss(filter);
+    });
+    $('#se-save', el).addEventListener('click', e => saveCurrentMediaToPhotos(e.currentTarget));
+
+    const publishStory = async (closeFriendsOnly, btn) => {
+      if (sharingBusy) return;
+      sharingBusy = true;
+      const origHtml = btn.innerHTML;
+      const otherBtn = closeFriendsOnly ? $('#se-share-story', el) : $('#se-share-cf', el);
+      btn.disabled = true;
+      if (otherBtn) otherBtn.disabled = true;
+      btn.innerHTML = '<span>Sharing…</span>';
+      stopAllMusic();
+      try {
+        let blob = null, finalVideo = null;
+        if (mediaKind === 'video') {
+          seVideo.pause();
+          const poster = renderVideoPoster(vidPreview, 720, filter, '9:16');
+          blob = await compressCanvas(poster, { maxBytes: 110 * 1024, initialQuality: 0.84 });
+          btn.innerHTML = '<span>Compressing…</span>';
+          finalVideo = await compressVideo(videoFile, {
+            maxSize: 720,
+            maxDuration: 15,
+            maxBytes: 3.5 * 1024 * 1024,
+            videoBitsPerSecond: 1_800_000,
+            aspect: '9:16',
+          });
+        } else {
+          const cv = renderFrame(source, 1080, filter, crop, edits, '9:16');
+          rememberLatestPhotoFromCanvas(cv);
+          blob = await compressCanvas(cv, { maxBytes: 145 * 1024, initialQuality: 0.84 });
+        }
+        await api.createStory({
+          blob,
+          videoFile: mediaKind === 'video' ? finalVideo : null,
+          durationSec: mediaKind === 'video' ? videoDuration : null,
+          caption: storyCaption.trim().slice(0, 160),
+          filter,
+          music: pickedMusic,
+          closeFriendsOnly: !!closeFriendsOnly,
+        });
+        haptic('success');
+        toast(closeFriendsOnly ? 'Shared to Close Friends!' : 'Story shared for 24h!');
+        sharingBusy = false;
+        destroyStoryEditor();
+        resetEditor({ goBack: false });
+        refreshTab(0);
+        clearNavStackImmediate();
+        selectTab(0, { animate: true, syncUrl: true });
+      } catch (err) {
+        sharingBusy = false;
+        toast(err.message || 'Could not share story.');
+        btn.disabled = false;
+        if (otherBtn) otherBtn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    };
+    $('#se-share-story', el).addEventListener('click', e => publishStory(false, e.currentTarget));
+    $('#se-share-cf', el).addEventListener('click', e => publishStory(true, e.currentTarget));
+  };
+
+  const resetEditor = ({ goBack = false } = {}) => {
+    try { vidPreview.pause(); } catch {}
+    destroyStoryEditor();
+    stopAllMusic();
+    mediaKind = null;
+    slides = [];
+    source = null;
+    videoFile = null;
+    videoDuration = 0;
+    filter = 'normal';
+    edits = defaultEdits();
+    tags = [];
+    pickedMusic = null;
+    storyCaption = '';
+    dest = 'post';
+    postStep = 1;
+    aspect = 'orig';
+    ratioMenuOpen = false;
+    Object.assign(crop, { zoom: 1, x: 0.5, y: 0.5 });
+    q('#post-editor').hidden = true;
+    q('#studio-standby').hidden = true;
+    q('#upload-bar').hidden = true;
+    q('#caption').value = '';
+    q('#location').value = '';
+    q('#aspect-strip').hidden = true;
+    renderMusicSlot();
+    renderTagMeta();
+    syncAspectUI();
+    t.setTopAction(null);
+    t.setTopLeftAction(null);
+    t.setTitle('Share');
+    if (goBack) {
+      const targetTab = (returnTabIdx >= 0 && returnTabIdx !== 2 && returnTabIdx <= 4) ? returnTabIdx : 0;
+      clearNavStackImmediate();
+      selectTab(targetTab, { animate: true, syncUrl: true });
+    }
+  };
+
+  let pendingGalleryDest = null;
+
+  const openNativeOrWebLibrary = async ({ allowMulti = true, targetDest = null } = {}) => {
+    pendingGalleryDest = targetDest;
+    if (hasNativeCap('photokit') && typeof window.__rgOpenHeadlessPhotoKit === 'function') {
+      const pkRes = await window.__rgOpenHeadlessPhotoKit({ allowMulti });
+      if (pkRes) {
+        if (pkRes.kind === 'camera') {
+          launchCameraOverlay(returnTabIdx, { defaultDest: targetDest || 'post', defaultAspect: '9:16' });
+        } else if (pkRes.kind === 'files' && pkRes.files?.length) {
+          if (targetDest) dest = targetDest;
+          await handlePickedFiles(pkRes.files, { keepDest: !!targetDest });
+        }
+        pendingGalleryDest = null;
+        return;
+      }
+    }
+    const nativeRes = await openNativeGalleryPicker({ allowMulti });
+    if (nativeRes) {
+      if (nativeRes.kind === 'camera') {
+        launchCameraOverlay(returnTabIdx, { defaultDest: targetDest || 'post', defaultAspect: '9:16' });
+      } else if (nativeRes.kind === 'files' && nativeRes.files?.length) {
+        if (targetDest) dest = targetDest;
+        await handlePickedFiles(nativeRes.files, { keepDest: !!targetDest });
+      }
+      pendingGalleryDest = null;
+      return;
+    }
+    fileInput.click();
+  };
+
+  const launchCameraOverlay = (fromTab = activeTabIdx, { defaultDest = null, defaultAspect = '9:16' } = {}) => {
+    stopAllMusic();
+    if (fromTab !== 2) returnTabIdx = fromTab;
+    openRetrogramCamera({
+      allowVideo: true,
+      defaultAspect: defaultAspect || '9:16',
+      fallbackThumbUrl: latestUserPhotoUrl,
+      onCapture: async ({ file, kind, filter: camFlt, aspect: camAspect }) => {
+        dest = defaultDest || 'post';
+        aspect = dest === 'story' ? '9:16' : (camAspect || '9:16');
+        syncAspectUI();
+        // Decode media FIRST so no empty/picker screen can EVER flash!
+        await handlePickedFiles([file], { keepAspect: true, keepDest: true, initialFilter: camFlt });
+      },
+      onLibrary: () => {
+        openNativeOrWebLibrary({ allowMulti: defaultDest !== 'story', targetDest: defaultDest });
+      },
+      onCancel: () => {
+        if (!mediaKind && activeTabIdx === 2) {
+          const targetTab = (returnTabIdx >= 0 && returnTabIdx !== 2 && returnTabIdx <= 4) ? returnTabIdx : 0;
+          selectTab(targetTab, { animate: false, syncUrl: true });
+        }
+      },
+      onSystemFallback: () => camInput.click(),
+    });
+  };
+
+  // If user swipes horizontally onto Tab 2 with no active media, open Camera cleanly instead of showing a blank page!
+  t.onActivate = () => {
+    if (!mediaKind && !document.querySelector('.rg-cam') && !storyEditorEl) {
+      launchCameraOverlay(0, { defaultDest: 'post', defaultAspect: '9:16' });
+    }
+  };
+
+  newStudioCtrl = {
+    openCamera: launchCameraOverlay,
+    openLibrary: (fromTab = activeTabIdx, opts = {}) => {
+      if (fromTab !== 2) returnTabIdx = fromTab;
+      openNativeOrWebLibrary(opts);
+    },
+    loadPickedFiles: async (files, { targetDest = 'post' } = {}) => {
+      dest = targetDest;
+      await handlePickedFiles(files, { keepDest: true });
+    },
+    hasMedia: () => !!mediaKind,
+  };
+
+  const renderMusicSlot = () => {
+    const slot = q('#post-music-slot');
+    if (!slot) return;
+    if (!pickedMusic) {
+      slot.innerHTML = `<button type="button" class="pe-row-btn inner" id="add-post-music">
+        <span class="pe-row-ico">${musicIconSvg}</span>
+        <span class="pe-row-lbl">Add Music</span>
+        <span class="pe-row-chev">›</span>
+      </button>`;
+      $('#add-post-music', slot).addEventListener('click', () => {
+        openMusicPickerModal(tr => { pickedMusic = tr; renderMusicSlot(); });
+      });
+    } else {
+      slot.innerHTML = `<div class="music-picked">
+        <img src="${esc(pickedMusic.artworkUrl || DEFAULT_AVATAR)}" width="34" height="34" style="border-radius:5px;object-fit:cover;flex:none" alt="">
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>♪ ${esc(pickedMusic.track)}</b> — ${esc(pickedMusic.artist)}</span>
+        <button type="button" class="link-btn" id="rm-post-music" style="color:var(--like)">Remove</button>
+      </div>`;
+      $('#rm-post-music', slot).addEventListener('click', () => { pickedMusic = null; renderMusicSlot(); });
+    }
+  };
+  renderMusicSlot();
+
+  const renderTagMeta = () => {
+    const m = q('#pe-tag-meta');
+    if (m) m.textContent = tags.length ? plural(tags.length, 'person') : '';
+  };
+
+  const openTagPeopleModal = () => {
+    if (mediaKind !== 'image' || !source) return;
+    saveCurrentSlide();
+    const cv = renderFrame(source, 600, filter, crop, edits, activeAspect());
+    const dataUrl = cv.toDataURL('image/jpeg', 0.85);
+    const card = openModalCard(`
+      <h3>Tag People</h3>
+      <p class="modal-sub">Tap anywhere on your photo to tag a friend.</p>
+      <div class="tag-editor-wrap" id="pe-tag-wrap" style="aspect-ratio:${cv.width} / ${cv.height}">
+        <img src="${dataUrl}" alt="">
+        <div class="tag-layer" id="pe-modal-tags"></div>
+      </div>
+      <div class="row" style="padding:4px 0 0">
+        <button type="button" class="btn primary wide" id="pe-tag-done">Done</button>
+      </div>`);
+    const layer = $('#pe-modal-tags', card);
+    const paintTags = () => {
+      layer.innerHTML = tags.map((tg, i) => `
+        <span class="tag-pin" style="left:${(tg.x * 100).toFixed(1)}%;top:${(tg.y * 100).toFixed(1)}%;pointer-events:auto">
+          @${esc(tg.user.username)}<button type="button" class="tag-x" data-rm-tag="${i}">×</button>
+        </span>`).join('');
+      renderTagMeta();
+    };
+    paintTags();
+    $('#pe-tag-wrap', card).addEventListener('click', e => {
+      const rm = e.target.closest('[data-rm-tag]');
+      if (rm) {
+        e.stopPropagation();
+        tags.splice(+rm.dataset.rmTag, 1);
+        paintTags();
+        return;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
+      const y = Math.max(0.08, Math.min(0.88, (e.clientY - rect.top) / rect.height));
+      openPickUserModal('Tag someone at this spot', u => {
+        tags = tags.filter(tg => tg.user.id !== u.id);
+        tags.push({ user: u, x, y });
+        renderTagMeta();
+        openTagPeopleModal();
+      });
+    });
+    $('#pe-tag-done', card).addEventListener('click', closeModal);
+  };
+  q('#pe-tag-row').addEventListener('click', openTagPeopleModal);
+
+  const saveCurrentSlide = () => {
+    if (slides[activeSlide]) {
+      slides[activeSlide].filter = filter;
+      slides[activeSlide].edits = { ...edits };
+      slides[activeSlide].crop = { ...crop };
+    }
+  };
+
+  const renderSlideTray = () => {
+    const tray = q('#slide-tray');
+    if (dest === 'story' || mediaKind !== 'image' || slides.length <= 1) { tray.hidden = true; return; }
+    tray.hidden = false;
+    tray.innerHTML = slides.map((sl, i) => `
+      <div class="slide-thumb ${i === activeSlide ? 'on' : ''}" data-sidx="${i}">
+        <img src="${sl.thumbUrl}" alt="">
+        <button type="button" class="slide-rm" data-srm="${i}" aria-label="Remove">×</button>
+      </div>`).join('')
+      + (slides.length < 10 ? `<button type="button" class="slide-thumb" id="add-more-slide" style="display:flex;align-items:center;justify-content:center;color:var(--accent-2);font-size:22px;background:var(--card)" title="Add another photo">+</button>` : '');
+  };
+
+  const activateSlide = idx => {
+    saveCurrentSlide();
+    activeSlide = Math.max(0, Math.min(slides.length - 1, idx));
+    const sl = slides[activeSlide];
+    if (!sl) return;
+    source = sl.source;
+    filter = sl.filter;
+    edits = { ...sl.edits };
+    Object.assign(crop, sl.crop);
+    q('#zoom').value = crop.zoom; q('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
+    q('#strength-row').hidden = filter === 'normal';
+    q('#strength').value = edits.strength ?? 100;
+    q('#strength-val').textContent = `${edits.strength ?? 100}%`;
+    q('#t-glow').classList.toggle('on', edits.glow > 0);
+    q('#t-tilt').classList.toggle('on', edits.tiltShift !== 'off');
+    q('#t-tilt-lbl').textContent = edits.tiltShift === 'off' ? 'Tilt-Shift' : edits.tiltShift === 'radial' ? 'Radial' : 'Linear';
+    q('#t-frame').classList.toggle('on', !!edits.frame);
+    renderSlideTray();
+    draw();
+    buildFilterStrip();
+    buildAdjustTray();
+  };
+
+  q('#slide-tray').addEventListener('click', e => {
+    if (e.target.closest('#add-more-slide')) { addSlideInput.click(); return; }
+    const rm = e.target.closest('[data-srm]');
+    if (rm) {
+      e.stopPropagation();
+      const idx = +rm.dataset.srm;
+      slides.splice(idx, 1);
+      if (activeSlide >= slides.length) activeSlide = slides.length - 1;
+      activateSlide(activeSlide);
+      syncPostStepUI();
+      return;
+    }
+    const th = e.target.closest('[data-sidx]');
+    if (th) activateSlide(+th.dataset.sidx);
   });
 
-  attachAutocomplete($('#caption'), $('#cap-ac'));
+  const cancelStudio = () => {
+    haptic('light');
+    resetEditor({ goBack: true });
+  };
+
+  q('#pe-to-story').addEventListener('click', () => {
+    haptic('light');
+    saveCurrentSlide();
+    storyCaption = q('#caption').value.trim();
+    openFullBleedStoryEditor();
+  });
+
+  q('#pe-ratio-toggle').addEventListener('click', () => {
+    haptic('light');
+    ratioMenuOpen = !ratioMenuOpen;
+    q('#aspect-strip').hidden = !ratioMenuOpen;
+  });
+
+  q('#aspect-strip').addEventListener('click', e => {
+    const b = e.target.closest('button[data-ar]');
+    if (!b) return;
+    haptic('light');
+    aspect = b.dataset.ar;
+    syncAspectUI();
+    if (mediaKind === 'image') { draw(); buildFilterStrip(); }
+    else if (mediaKind === 'video') syncVideoPreviewAspect();
+  });
+
+  q('#save-photos').addEventListener('click', e => saveCurrentMediaToPhotos(e.currentTarget));
+  q('#pe-add-slide').addEventListener('click', () => addSlideInput.click());
+  q('#pe-summary-thumb').addEventListener('click', () => goToPostStep(1));
+
+  attachAutocomplete(q('#caption'), q('#cap-ac'));
 
   const draw = () => {
     if (mediaKind !== 'image' || !source) return;
@@ -5787,23 +6383,13 @@ async function viewNew(t) {
         preview.height = c.height;
       }
       preview.getContext('2d').drawImage(c, 0, 0);
-      $('#zoom').value = crop.zoom;
-      $('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
+      q('#zoom').value = crop.zoom;
+      q('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
     });
   };
 
-  const renderEditTags = () => {
-    const layer = $('#edit-tag-layer');
-    layer.innerHTML = tags.map((tg, i) => `
-      <span class="tag-pin" style="left:${(tg.x * 100).toFixed(1)}%;top:${(tg.y * 100).toFixed(1)}%">
-        @${esc(tg.user.username)}<button type="button" class="tag-x" data-rm-tag="${i}">×</button>
-      </span>`).join('');
-    $('#t-tag').classList.toggle('on', tagMode || tags.length > 0);
-    $('#t-tag-lbl').textContent = tags.length ? `Tag (${tags.length})` : 'Tag';
-  };
-
   const buildFilterStrip = () => {
-    const strip = $('#filters');
+    const strip = q('#filters');
     strip.innerHTML = '';
     for (const [key, f] of Object.entries(FILTERS)) {
       const b = document.createElement('button');
@@ -5817,9 +6403,9 @@ async function viewNew(t) {
   };
 
   const buildAdjustTray = () => {
-    const tray = $('#adjust-tray');
+    const tray = q('#adjust-tray');
     const changedCnt = ADJUST_TOOLS.filter(tool => edits[tool.key] !== tool.def).length;
-    const adjTabBtn = $('#ed-mode button[data-tab="adjust"]');
+    const adjTabBtn = q('#ed-mode button[data-tab="adjust"]');
     if (adjTabBtn) adjTabBtn.textContent = changedCnt ? `Adjust (${changedCnt})` : 'Adjust';
     tray.innerHTML = ADJUST_TOOLS.map(tool => `
       <button type="button" class="adj-btn ${tool.key === activeAdj ? 'on' : ''} ${edits[tool.key] !== tool.def ? 'changed' : ''}" data-adj="${tool.key}">
@@ -5830,40 +6416,36 @@ async function viewNew(t) {
 
   const syncAdjSlider = () => {
     const tool = ADJUST_TOOLS.find(x => x.key === activeAdj) || ADJUST_TOOLS[0];
-    $('#adj-label').textContent = tool.label;
-    const sl = $('#adj-slider');
+    q('#adj-label').textContent = tool.label;
+    const sl = q('#adj-slider');
     sl.min = tool.min; sl.max = tool.max; sl.value = edits[tool.key];
-    $('#adj-val').textContent = tool.key === 'straighten' ? `${edits[tool.key]}°` : String(edits[tool.key]);
+    q('#adj-val').textContent = tool.key === 'straighten' ? `${edits[tool.key]}°` : String(edits[tool.key]);
   };
 
   const buildVideoFilterStrip = () => {
-    const strip = $('#vid-filters');
+    const strip = q('#vid-filters');
     strip.innerHTML = Object.entries(FILTERS).map(([key, f]) => `
       <button type="button" class="btn sm ${key === filter ? 'primary' : ''}" data-vfilter="${key}" style="flex:none">${f.label}</button>`).join('');
   };
 
-  const handlePickedFiles = async (fileList, { keepAspect = false, keepDest = false } = {}) => {
+  const handlePickedFiles = async (fileList, { keepAspect = false, keepDest = false, initialFilter = null } = {}) => {
     const files = [...(fileList || [])].filter(Boolean);
     if (!files.length) return;
-    // Switch cleanly into the Share Studio tab if user picked directly from the camera's gallery button!
-    if (activeTabIdx !== 2 || navStack.length > 0) {
-      clearNavStackImmediate();
-      selectTab(2, { animate: false, syncUrl: true });
-    }
     const first = files[0];
-    filter = 'normal';
+    filter = (initialFilter && FILTERS[initialFilter]) ? initialFilter : 'normal';
     edits = defaultEdits();
     tags = [];
-    tagMode = false;
+    storyCaption = '';
+    postStep = 1;
+    ratioMenuOpen = false;
     if (!keepDest) {
       dest = pendingGalleryDest || 'post';
       pendingGalleryDest = null;
     }
     if (!keepAspect) { aspect = dest === 'story' ? '9:16' : 'orig'; syncAspectUI(); }
-    wrap.classList.remove('tag-mode');
-    $('#tag-hint').hidden = true;
-    $('#strength-row').hidden = true;
-    $('#strength').value = 100; $('#strength-val').textContent = '100%';
+    q('#aspect-strip').hidden = true;
+    q('#strength-row').hidden = filter === 'normal';
+    q('#strength').value = 100; q('#strength-val').textContent = '100%';
 
     if (first.type.startsWith('video/')) {
       if (first.size > 15 * 1024 * 1024) return toast('Video must be under 15 MB.');
@@ -5872,27 +6454,36 @@ async function viewNew(t) {
       videoFile = first;
       const url = URL.createObjectURL(first);
       vidPreview.src = url;
+      vidPreview.style.filter = filterToCss(filter);
       vidPreview.hidden = false;
       preview.hidden = true;
-      $('#slide-tray').hidden = true;
-      $('#photo-controls').hidden = true;
-      $('#video-controls').hidden = false;
-      $('#picker').hidden = true;
-      $('#editor').hidden = false;
-      syncDestUI();
+      q('#slide-tray').hidden = true;
+      q('#photo-controls').hidden = true;
+      q('#video-controls').hidden = false;
+      q('#studio-standby').hidden = true;
       vidPreview.onloadedmetadata = () => {
         videoDuration = Math.min(15, vidPreview.duration || 15);
         if (vidPreview.duration > 15.5) toast('Clips over 15s play the first 15 seconds.');
-        $('#vid-cover').max = videoDuration.toFixed(1);
-        $('#vid-cover').value = 0;
-        $('#vid-dur').textContent = `${videoDuration.toFixed(1)}s`;
+        q('#vid-cover').max = videoDuration.toFixed(1);
+        q('#vid-cover').value = 0;
+        q('#vid-dur').textContent = `${videoDuration.toFixed(1)}s`;
         syncVideoPreviewAspect();
-        vidPreview.play().catch(() => {});
+        if (dest === 'post') vidPreview.play().catch(() => {});
       };
       vidPreview.ontimeupdate = () => {
         if (vidPreview.currentTime >= 15) vidPreview.currentTime = 0;
       };
       buildVideoFilterStrip();
+      if (dest === 'story') {
+        openFullBleedStoryEditor();
+      } else {
+        q('#post-editor').hidden = false;
+        if (activeTabIdx !== 2 || navStack.length > 0) {
+          clearNavStackImmediate();
+          selectTab(2, { animate: false, syncUrl: true });
+        }
+        syncPostStepUI();
+      }
       return;
     }
 
@@ -5904,7 +6495,7 @@ async function viewNew(t) {
         const sqCv = renderSquare(im, 120, 'normal', { zoom: 1, x: 0.5, y: 0.5 });
         const thumbUrl = sqCv.toDataURL('image/jpeg', 0.75);
         if (loaded.length === 0) rememberLatestPhotoFromCanvas(sqCv);
-        loaded.push({ source: im, filter: 'normal', edits: defaultEdits(), crop: { zoom: 1, x: 0.5, y: 0.5 }, thumbUrl });
+        loaded.push({ source: im, filter: loaded.length === 0 ? filter : 'normal', edits: defaultEdits(), crop: { zoom: 1, x: 0.5, y: 0.5 }, thumbUrl });
       } catch (e) { toast(e.message); }
     }
     if (!loaded.length) return;
@@ -5912,16 +6503,26 @@ async function viewNew(t) {
     videoFile = null;
     slides = loaded;
     activeSlide = 0;
+    source = slides[0].source;
+    Object.assign(crop, slides[0].crop);
     preview.hidden = false;
     vidPreview.hidden = true;
-    $('#photo-controls').hidden = false;
-    $('#video-controls').hidden = true;
-    $('#picker').hidden = true;
-    $('#editor').hidden = false;
-    renderEditTags();
-    syncDestUI();
-    activateSlide(0);
-    if (slides.length > 1) toast(`${slides.length} photos added to carousel!`);
+    q('#photo-controls').hidden = false;
+    q('#video-controls').hidden = true;
+    q('#studio-standby').hidden = true;
+
+    if (dest === 'story') {
+      openFullBleedStoryEditor();
+    } else {
+      q('#post-editor').hidden = false;
+      activateSlide(0);
+      if (activeTabIdx !== 2 || navStack.length > 0) {
+        clearNavStackImmediate();
+        selectTab(2, { animate: false, syncUrl: true });
+      }
+      syncPostStepUI();
+      if (slides.length > 1) toast(`${slides.length} photos added to carousel!`);
+    }
   };
   fileInput.addEventListener('change', () => { handlePickedFiles(fileInput.files); fileInput.value = ''; });
   camInput.addEventListener('change', () => { handlePickedFiles(camInput.files); camInput.value = ''; });
@@ -5939,35 +6540,25 @@ async function viewNew(t) {
       } catch (e) { toast(e.message); }
     }
     activateSlide(slides.length - 1);
+    syncPostStepUI();
   });
 
-  // Pinch-to-zoom, drag-to-pan, tap-to-tag, AND press-and-hold (380ms) Before/After peek!
+  // Pinch-to-zoom, drag-to-pan, AND press-and-hold (380ms) Before/After peek!
   let holdTimer = 0, holdOrigin = null;
   const cancelHold = () => {
     clearTimeout(holdTimer);
     if (showingOriginal) {
       showingOriginal = false;
-      $('#ba-badge').hidden = true;
+      q('#ba-badge').hidden = true;
       draw();
     }
   };
   wrap.addEventListener('pointerdown', e => {
-    if (e.target.closest('[data-rm-tag]') || mediaKind !== 'image' || !source) return;
-    if (tagMode) {
-      const rect = wrap.getBoundingClientRect();
-      const x = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
-      const y = Math.max(0.08, Math.min(0.88, (e.clientY - rect.top) / rect.height));
-      openPickUserModal('Tag someone at this spot', u => {
-        tags = tags.filter(t => t.user.id !== u.id);
-        tags.push({ user: u, x, y });
-        renderEditTags();
-      });
-      return;
-    }
+    if (mediaKind !== 'image' || !source) return;
     holdOrigin = { x: e.clientX, y: e.clientY };
     holdTimer = setTimeout(() => {
       showingOriginal = true;
-      $('#ba-badge').hidden = false;
+      q('#ba-badge').hidden = false;
       haptic('light');
       draw();
     }, 380);
@@ -5983,105 +6574,93 @@ async function viewNew(t) {
     () => (mediaKind === 'image' ? source : null),
     crop,
     () => { clearTimeout(holdTimer); draw(); },
-    () => { if (mediaKind === 'image' && source) buildFilterStrip(); },
-    e => tagMode || !!e.target.closest('[data-rm-tag]')
+    () => { if (mediaKind === 'image' && source) buildFilterStrip(); }
   );
 
-  $('#edit-tag-layer').addEventListener('click', e => {
-    const rm = e.target.closest('[data-rm-tag]');
-    if (!rm) return;
-    tags.splice(+rm.dataset.rmTag, 1);
-    renderEditTags();
-  });
-
-  // Quick studio toggles
-  $('#t-rotate').addEventListener('click', () => { edits.rotate = (edits.rotate + 90) % 360; draw(); });
-  $('#t-glow').addEventListener('click', e => {
+  // Quick adjust toggles (tucked cleanly inside Adjust tab!)
+  q('#t-rotate').addEventListener('click', () => { edits.rotate = (edits.rotate + 90) % 360; draw(); });
+  q('#t-glow').addEventListener('click', e => {
     edits.glow = edits.glow > 0 ? 0 : 65;
     e.currentTarget.classList.toggle('on', edits.glow > 0);
     buildAdjustTray(); draw();
   });
-  $('#t-tilt').addEventListener('click', e => {
+  q('#t-tilt').addEventListener('click', e => {
     const next = edits.tiltShift === 'off' ? 'radial' : edits.tiltShift === 'radial' ? 'linear' : 'off';
     edits.tiltShift = next;
     e.currentTarget.classList.toggle('on', next !== 'off');
-    $('#t-tilt-lbl').textContent = next === 'off' ? 'Tilt-Shift' : next === 'radial' ? 'Radial' : 'Linear';
+    q('#t-tilt-lbl').textContent = next === 'off' ? 'Tilt-Shift' : next === 'radial' ? 'Radial' : 'Linear';
     draw();
   });
-  $('#t-frame').addEventListener('click', e => {
+  q('#t-frame').addEventListener('click', e => {
     edits.frame = !edits.frame;
     e.currentTarget.classList.toggle('on', edits.frame);
     draw();
   });
-  $('#t-tag').addEventListener('click', () => {
-    tagMode = !tagMode;
-    wrap.classList.toggle('tag-mode', tagMode);
-    $('#tag-hint').hidden = !tagMode;
-    renderEditTags();
-  });
 
-  $('#zoom').addEventListener('input', e => {
+  q('#zoom').addEventListener('input', e => {
     crop.zoom = +e.target.value;
-    $('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
+    q('#zoom-val').textContent = `${crop.zoom.toFixed(1)}×`;
     draw();
   });
-  $('#zoom').addEventListener('change', buildFilterStrip);
+  q('#zoom').addEventListener('change', buildFilterStrip);
 
-  $('#ed-mode').addEventListener('click', e => {
+  q('#ed-mode').addEventListener('click', e => {
     const b = e.target.closest('button[data-tab]');
     if (!b) return;
+    haptic('light');
     editorTab = b.dataset.tab;
-    document.querySelectorAll('#ed-mode button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-    $('#panel-filters').hidden = editorTab !== 'filters';
-    $('#panel-adjust').hidden = editorTab !== 'adjust';
+    q('#ed-mode').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    q('#panel-filters').hidden = editorTab !== 'filters';
+    q('#panel-adjust').hidden = editorTab !== 'adjust';
   });
 
-  $('#filters').addEventListener('click', e => {
+  q('#filters').addEventListener('click', e => {
     const b = e.target.closest('.filter');
     if (!b) return;
+    haptic('light');
     filter = b.dataset.filter;
-    document.querySelectorAll('.filter').forEach(x => x.classList.toggle('on', x === b));
-    $('#strength-row').hidden = filter === 'normal';
+    q('#filters').querySelectorAll('.filter').forEach(x => x.classList.toggle('on', x === b));
+    q('#strength-row').hidden = filter === 'normal';
     draw();
   });
 
-  $('#strength').addEventListener('input', e => {
+  q('#strength').addEventListener('input', e => {
     edits.strength = +e.target.value;
-    $('#strength-val').textContent = `${edits.strength}%`;
+    q('#strength-val').textContent = `${edits.strength}%`;
     draw();
   });
 
-  $('#adjust-tray').addEventListener('click', e => {
+  q('#adjust-tray').addEventListener('click', e => {
     const b = e.target.closest('[data-adj]');
     if (!b) return;
+    haptic('light');
     activeAdj = b.dataset.adj;
     buildAdjustTray();
   });
 
-  $('#adj-slider').addEventListener('input', e => {
+  q('#adj-slider').addEventListener('input', e => {
     edits[activeAdj] = +e.target.value;
-    if (activeAdj === 'glow') $('#t-glow').classList.toggle('on', edits.glow > 0);
+    if (activeAdj === 'glow') q('#t-glow').classList.toggle('on', edits.glow > 0);
     syncAdjSlider();
     buildAdjustTray();
     draw();
   });
 
-  $('#adj-reset').addEventListener('click', () => {
+  q('#adj-reset').addEventListener('click', () => {
     const tool = ADJUST_TOOLS.find(x => x.key === activeAdj);
     if (!tool) return;
     edits[activeAdj] = tool.def;
-    if (activeAdj === 'glow') $('#t-glow').classList.toggle('on', false);
+    if (activeAdj === 'glow') q('#t-glow').classList.toggle('on', false);
     buildAdjustTray();
     draw();
   });
 
-  // Video cover scrubber & filters
-  $('#vid-cover').addEventListener('input', e => {
+  q('#vid-cover').addEventListener('input', e => {
     vidPreview.pause();
     vidPreview.currentTime = +e.target.value;
-    $('#vid-dur').textContent = `${(+e.target.value).toFixed(1)}s`;
+    q('#vid-dur').textContent = `${(+e.target.value).toFixed(1)}s`;
   });
-  $('#vid-filters').addEventListener('click', e => {
+  q('#vid-filters').addEventListener('click', e => {
     const b = e.target.closest('[data-vfilter]');
     if (!b) return;
     filter = b.dataset.vfilter;
@@ -6097,54 +6676,52 @@ async function viewNew(t) {
       if (seen.has(k)) return false;
       seen.add(k); return true;
     }).slice(0, 6);
-    const bar = $('#loc-quick');
+    const bar = q('#loc-quick');
     if (!bar) return;
-    bar.innerHTML = `<button type="button" id="loc-detect" style="border-color:var(--accent-2);color:var(--accent-2);font-weight:bold">📍 Current Location</button>`
-      + all.map(loc => `<button type="button" data-loc="${esc(loc)}">${esc(loc)}</button>`).join('');
+    bar.innerHTML = all.map(loc => `<button type="button" data-loc="${esc(loc)}">${esc(loc)}</button>`).join('');
   };
   renderLocChips(cachedNearbyPlaces || []);
-  // Silently fetch approximate nearby city (no GPS prompt) so suggestions match the user's real area immediately!
   if (!cachedNearbyPlaces) {
     detectUserLocations({ askGps: false }).then(places => {
       if (t.isAlive() && places.length) renderLocChips(places);
     }).catch(() => {});
   }
 
-  $('#loc-quick').addEventListener('click', async e => {
-    if (e.target.closest('#loc-detect')) {
-      const btn = $('#loc-detect');
-      if (btn) { btn.disabled = true; btn.textContent = '📍 Locating…'; }
-      const places = await detectUserLocations({ askGps: true });
-      if (!t.isAlive()) return;
-      renderLocChips(places);
-      if (places.length) {
-        $('#location').value = places[0];
-        haptic('light');
-        toast(`Location set to ${places[0]}`);
-      } else {
-        toast('Couldn’t detect location — type any place name.');
-      }
-      return;
+  q('#loc-detect').addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = 'Locating…';
+    const places = await detectUserLocations({ askGps: true });
+    if (!t.isAlive()) return;
+    btn.disabled = false; btn.textContent = 'Current';
+    renderLocChips(places);
+    if (places.length) {
+      q('#location').value = places[0];
+      haptic('light');
+      toast(`Location set to ${places[0]}`);
+    } else {
+      toast('Couldn’t detect location — type any place name.');
     }
+  });
+
+  q('#loc-quick').addEventListener('click', e => {
     const b = e.target.closest('[data-loc]');
     if (b) {
-      $('#location').value = b.dataset.loc;
-      $('#loc-ac').innerHTML = '';
+      q('#location').value = b.dataset.loc;
+      q('#loc-ac').innerHTML = '';
       haptic('light');
     }
   });
 
-  // Live place search suggestions as user types in Location
   let locTimer = 0;
-  const locInp = $('#location'), locAc = $('#loc-ac');
+  const locInp = q('#location'), locAc = q('#loc-ac');
   locInp.addEventListener('input', () => {
     clearTimeout(locTimer);
-    const q = locInp.value.trim();
-    if (q.length < 2) { locAc.innerHTML = ''; return; }
+    const term = locInp.value.trim();
+    if (term.length < 2) { locAc.innerHTML = ''; return; }
     locTimer = setTimeout(async () => {
       try {
-        const hits = await searchRealPlaces(q);
-        if (locInp.value.trim() !== q) return;
+        const hits = await searchRealPlaces(term);
+        if (locInp.value.trim() !== term) return;
         locAc.innerHTML = hits.length
           ? `<div class="ac-box">${hits.map(h => `
               <button type="button" class="ac-item" data-pick-loc="${esc(h.label)}">
@@ -6163,13 +6740,12 @@ async function viewNew(t) {
   });
   locInp.addEventListener('blur', () => setTimeout(() => { locAc.innerHTML = ''; }, 180));
 
-  $('#change').addEventListener('click', () => openNativeOrWebLibrary({ allowMulti: dest !== 'story', targetDest: dest }));
-
-  $('#share').addEventListener('click', async e => {
+  q('#share').addEventListener('click', async e => {
+    if (sharingBusy || !mediaKind) return;
+    sharingBusy = true;
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = 'Optimizing…';
-    $('#upload-bar').hidden = false;
-    const isStory = dest === 'story';
+    q('#upload-bar').hidden = false;
     const chosenAr = activeAspect();
     try {
       let blob = null, thumbBlob = null, mediaBlobs = null, finalVideo = null;
@@ -6189,10 +6765,10 @@ async function viewNew(t) {
           aspect: chosenAr,
           onProgress: pct => { btn.textContent = `Compressing… ${Math.round(pct * 100)}%`; },
         });
-        btn.textContent = isStory ? 'Sharing Story…' : 'Uploading…';
+        btn.textContent = 'Uploading…';
       } else {
         saveCurrentSlide();
-        if (!isStory && slides.length > 1) {
+        if (slides.length > 1) {
           mediaBlobs = [];
           for (let idx = 0; idx < slides.length; idx++) {
             const sl = slides[idx];
@@ -6206,49 +6782,31 @@ async function viewNew(t) {
           }
           blob = mediaBlobs[0].blob;
         } else {
-          const cv = renderFrame(source, isStory ? 1080 : 1080, filter, crop, edits, chosenAr);
+          const cv = renderFrame(source, 1080, filter, crop, edits, chosenAr);
           rememberLatestPhotoFromCanvas(cv);
           [blob, thumbBlob] = await Promise.all([
-            compressCanvas(cv, { maxBytes: isStory ? 145 * 1024 : 155 * 1024, initialQuality: 0.84 }),
+            compressCanvas(cv, { maxBytes: 155 * 1024, initialQuality: 0.84 }),
             compressCanvas(makeThumbCanvas(cv, 320), { maxBytes: 28 * 1024, initialQuality: 0.80 }),
           ]);
         }
-        btn.textContent = isStory ? 'Sharing Story…' : 'Sharing…';
+        btn.textContent = 'Sharing…';
       }
 
-      if (isStory) {
-        await api.createStory({
-          blob,
-          videoFile: mediaKind === 'video' ? finalVideo : null,
-          durationSec: mediaKind === 'video' ? videoDuration : null,
-          caption: $('#caption').value.trim().slice(0, 160),
-          filter,
-          music: pickedMusic,
-          closeFriendsOnly: $('#studio-story-cf').checked,
-        });
-        haptic('success');
-        toast('Story shared for 24h!');
-        resetEditor({ goBack: false });
-        refreshTab(0);
-        clearNavStackImmediate();
-        selectTab(0, { animate: true, syncUrl: true });
-        return;
-      }
-
-      const locVal = $('#location').value.trim();
+      const locVal = q('#location').value.trim();
       const id = await api.createPost({
         blob,
         thumbBlob,
         mediaBlobs,
         videoFile: mediaKind === 'video' ? finalVideo : null,
         durationSec: mediaKind === 'video' ? videoDuration : null,
-        caption: $('#caption').value.trim(),
+        caption: q('#caption').value.trim(),
         location: locVal,
         filter,
         tags: mediaKind === 'image' ? tags : [],
         music: pickedMusic,
       });
       if (locVal) saveRecentLocation(locVal);
+      sharingBusy = false;
       haptic('success');
       toast('Shared!');
       resetEditor({ goBack: false });
@@ -6256,10 +6814,11 @@ async function viewNew(t) {
       refreshTab(4);
       go(`/p/${id}`);
     } catch (err) {
+      sharingBusy = false;
       toast(err.message);
-      $('#upload-bar').hidden = true;
+      q('#upload-bar').hidden = true;
       btn.disabled = false;
-      btn.textContent = isStory ? 'Share to Story' : 'Share Post';
+      btn.textContent = 'Share Post';
     }
   });
 }
@@ -6930,9 +7489,38 @@ async function viewSignup(t) {
     return new File([bytes], name, { type: mime });
   };
 
+  const buildGallerySkeletons = (count = 11) =>
+    Array.from({ length: count }, () => '<div class="gal-tile skel-tile" aria-hidden="true"><div class="gal-skel-photo"></div></div>').join('');
+
+  const openFullGallerySheet = (innerHtml, { onClose = null } = {}) => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'gal-sheet-backdrop';
+    backdrop.innerHTML = `<div class="gal-sheet" role="dialog" aria-modal="true">${innerHtml}</div>`;
+    document.body.appendChild(backdrop);
+    const sheet = $('.gal-sheet', backdrop);
+    requestAnimationFrame(() => backdrop.classList.add('open'));
+    let closed = false;
+    const closeSheet = (notify = true) => {
+      if (closed) return;
+      closed = true;
+      backdrop.classList.remove('open');
+      setTimeout(() => backdrop.remove(), 260);
+      if (notify && onClose) onClose();
+    };
+    backdrop.addEventListener('click', ev => {
+      if (ev.target === backdrop) closeSheet(true);
+    });
+    return { backdrop, sheet, close: closeSheet };
+  };
+
   const openHeadlessPhotoKitGallery = ({ allowMulti = true } = {}) => new Promise(resolve => {
     let settled = false;
-    const done = res => { if (!settled) { settled = true; closeModal(); resolve(res); } };
+    const settle = (res, closeFn) => {
+      if (settled) return;
+      settled = true;
+      closeFn?.(false);
+      resolve(res);
+    };
 
     let albums = [{ id: 'recents', title: 'Recents', count: 0, coverDataUrl: '' }];
     let activeAlbum = albums[0];
@@ -6949,29 +7537,33 @@ async function viewSignup(t) {
       return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
     };
 
-    const card = openModalCard(`
+    const { sheet, close: closeSheet } = openFullGallerySheet(`
+      <div class="gal-sheet-handle"><span></span></div>
       <div class="gal-leather-bar">
         <button type="button" class="gal-bar-btn" id="pk-cancel">Cancel</button>
-        <button type="button" class="gal-bar-btn" id="pk-album-btn">Recents ▾</button>
-        ${allowMulti ? '<button type="button" class="gal-bar-btn" id="pk-right-btn">Multiple</button>' : '<span style="width:52px"></span>'}
+        <button type="button" class="gal-bar-btn gal-album-pill" id="pk-album-btn">Recents ▾</button>
+        ${allowMulti ? '<button type="button" class="gal-bar-btn" id="pk-right-btn">Select</button>' : '<span style="width:58px"></span>'}
       </div>
-      <div class="gal-body">
-        <div class="gal-album-menu" id="pk-album-menu" hidden></div>
-        <div class="gal-grid" id="pk-grid">${spinner()}</div>
-        <div id="pk-more-wrap" hidden><button type="button" class="btn wide" id="pk-more-btn">Load More Photos</button></div>
+      <div class="gal-album-menu" id="pk-album-menu" hidden></div>
+      <div class="gal-sheet-scroll" id="pk-scroll">
+        <div class="gal-grid" id="pk-grid">
+          <button type="button" class="gal-tile cam-tile" id="pk-cam-tile">${ICON.camera}<span>Camera</span></button>
+          ${buildGallerySkeletons(14)}
+        </div>
+        <div class="gal-more-wrap" id="pk-more-wrap" hidden><button type="button" class="btn wide" id="pk-more-btn">Load More Photos</button></div>
       </div>`, { onClose: () => { if (!settled) { settled = true; resolve({ kind: 'cancel' }); } } });
-    card.classList.add('gal-card');
 
-    const albumBtn = $('#pk-album-btn', card);
-    const rightBtn = $('#pk-right-btn', card);
-    const albumMenu = $('#pk-album-menu', card);
-    const gridEl = $('#pk-grid', card);
-    const moreWrap = $('#pk-more-wrap', card);
-    const moreBtn = $('#pk-more-btn', card);
+    const done = res => settle(res, closeSheet);
+    const albumBtn = $('#pk-album-btn', sheet);
+    const rightBtn = $('#pk-right-btn', sheet);
+    const albumMenu = $('#pk-album-menu', sheet);
+    const gridEl = $('#pk-grid', sheet);
+    const moreWrap = $('#pk-more-wrap', sheet);
+    const moreBtn = $('#pk-more-btn', sheet);
 
     const syncRightBtn = () => {
       if (!rightBtn) return;
-      if (!multiMode) rightBtn.textContent = 'Multiple';
+      if (!multiMode) rightBtn.textContent = 'Select';
       else rightBtn.textContent = selectedIds.length ? `Next (${selectedIds.length})` : 'Done';
     };
 
@@ -6979,8 +7571,8 @@ async function viewSignup(t) {
       if (denied) {
         gridEl.innerHTML = `
           <button type="button" class="gal-tile cam-tile" id="pk-cam-tile">${ICON.camera}<span>Camera</span></button>
-          <div style="grid-column:span 2;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:8px">
-            <b style="font-size:13px">Photos Access Needed</b>
+          <div class="gal-denied-box">
+            <b>Photos Access Needed</b>
             <small class="muted">Allow Photos in iPhone Settings to browse Recents &amp; Albums.</small>
             <button type="button" class="btn sm primary" id="pk-settings">Open Settings</button>
           </div>`;
@@ -6992,8 +7584,8 @@ async function viewSignup(t) {
         ${items.map(it => {
           const selIdx = selectedIds.indexOf(it.id);
           const showBadge = multiMode && it.kind === 'image';
-          return `<button type="button" class="gal-tile" data-pk-id="${esc(it.id)}" data-pk-kind="${esc(it.kind)}">
-            <img src="${it.thumbDataUrl}" alt="">
+          return `<button type="button" class="gal-tile ${selIdx >= 0 ? 'selected' : ''}" data-pk-id="${esc(it.id)}" data-pk-kind="${esc(it.kind)}">
+            <img src="${it.thumbDataUrl}" alt="" loading="lazy">
             ${it.kind === 'video' ? `<span class="gal-dur">${fmtDur(it.duration)}</span>` : ''}
             ${showBadge ? `<span class="gal-sel-badge ${selIdx >= 0 ? 'on' : ''}">${selIdx >= 0 ? selIdx + 1 : ''}</span>` : ''}
           </button>`;
@@ -7002,20 +7594,23 @@ async function viewSignup(t) {
     };
 
     const renderAlbums = () => {
-      albumBtn.textContent = `${activeAlbum.title} ▾`;
+      albumBtn.textContent = `${activeAlbum.title} ${albumsOpen ? '▴' : '▾'}`;
       albumMenu.hidden = !albumsOpen;
       if (!albumsOpen) return;
       albumMenu.innerHTML = albums.map(a => `
         <button type="button" class="gal-album-row ${a.id === activeAlbum.id ? 'on' : ''}" data-alb-id="${esc(a.id)}">
-          ${a.coverDataUrl ? `<img src="${a.coverDataUrl}" alt="">` : '<span style="width:36px;height:36px;border-radius:5px;background:var(--line);flex:none"></span>'}
+          <span class="gal-album-thumb">${a.coverDataUrl ? `<img src="${a.coverDataUrl}" alt="">` : ''}</span>
           <span><b>${esc(a.title)}</b><small>${a.count.toLocaleString()} items</small></span>
         </button>`).join('');
     };
 
     const loadAssets = async (append = false) => {
       loading = true;
-      if (!append) gridEl.innerHTML = spinner();
-      else { moreBtn.disabled = true; moreBtn.textContent = 'Loading…'; }
+      if (!append) {
+        gridEl.innerHTML = `<button type="button" class="gal-tile cam-tile" id="pk-cam-tile">${ICON.camera}<span>Camera</span></button>${buildGallerySkeletons(14)}`;
+      } else {
+        moreBtn.disabled = true; moreBtn.textContent = 'Loading…';
+      }
       const res = await nativePhotosGetAssets({ albumId: activeAlbum.id, offset: append ? items.length : 0, limit: 30, mediaType: 'all' });
       loading = false;
       if (moreBtn) { moreBtn.disabled = false; moreBtn.textContent = 'Load More Photos'; }
@@ -7028,7 +7623,7 @@ async function viewSignup(t) {
 
     const exportAndFinish = async ids => {
       if (!ids.length) return;
-      gridEl.innerHTML = `${spinner()}<p class="muted" style="grid-column:1/-1;text-align:center;font-size:12px">Preparing media…</p>`;
+      gridEl.innerHTML = `<div class="gal-export-state">${spinner()}<span>Preparing photo…</span></div>`;
       moreWrap.hidden = true;
       const files = [];
       for (let i = 0; i < ids.length; i++) {
@@ -7042,7 +7637,7 @@ async function viewSignup(t) {
       else done({ kind: 'cancel' });
     };
 
-    $('#pk-cancel', card)?.addEventListener('click', () => done({ kind: 'cancel' }));
+    $('#pk-cancel', sheet)?.addEventListener('click', () => done({ kind: 'cancel' }));
     albumBtn?.addEventListener('click', () => { haptic('light'); albumsOpen = !albumsOpen; renderAlbums(); });
     albumMenu?.addEventListener('click', ev => {
       const row = ev.target.closest('[data-alb-id]');
@@ -7092,10 +7687,10 @@ async function viewSignup(t) {
   });
   window.__rgOpenHeadlessPhotoKit = openHeadlessPhotoKitGallery;
 
-  // Top-left "+" Create Menu (Post: Recents + Native Albums + Camera Tile #1 | Story: Retrogram 9:16 Camera)
+  // Top-left "+" Create Menu (Post: Full-Height Polaroid Sheet + Native Albums + Camera Tile #1 | Story: Retrogram 9:16 Camera)
   const openPostGalleryFlow = async () => {
     stopAllMusic();
-    // 1. Native iOS v3.0+ IPA: OTA-editable Retrogram Leather & Polaroid Gallery powered by real PhotoKit!
+    // 1. Native iOS v3.0+ IPA: OTA-editable Full-Height Retrogram Polaroid Gallery powered by real PhotoKit!
     if (hasNativeCap('photokit')) {
       const pkRes = await openHeadlessPhotoKitGallery({ allowMulti: true });
       if (pkRes?.kind === 'camera') {
@@ -7115,21 +7710,22 @@ async function viewSignup(t) {
       }
       return;
     }
-    // 3. Web / Home Screen PWA: Tactile Retrogram Post Picker (Camera Tile #1 + Recent Photos + Native Albums)
+    // 3. Web / Home Screen PWA: Calm Full-Height Retrogram Polaroid Sheet (Camera Tile #1 + Recent Photos + Native Albums)
     const lastLocal = getLatestPhotoThumb();
     const tiles = [];
     if (lastLocal) tiles.push({ thumb: lastLocal, full: lastLocal, isLocal: true });
     for (const r of recentUserThumbs) {
       if (r?.thumb && !tiles.some(t => t.thumb === r.thumb)) tiles.push(r);
-      if (tiles.length >= 11) break;
+      if (tiles.length >= 23) break;
     }
-    const card = openModalCard(`
+    const { sheet, close: closeSheet } = openFullGallerySheet(`
+      <div class="gal-sheet-handle"><span></span></div>
       <div class="gal-leather-bar">
         <button type="button" class="gal-bar-btn" id="gal-cancel">Cancel</button>
-        <span class="gal-bar-title">New Post</span>
+        <span class="gal-bar-title">Recents</span>
         <button type="button" class="gal-bar-btn" id="gal-albums-btn">Albums ▾</button>
       </div>
-      <div class="gal-body">
+      <div class="gal-sheet-scroll">
         <div class="gal-grid" id="gal-grid">
           <button type="button" class="gal-tile cam-tile" id="gal-cam-tile">
             ${ICON.camera}
@@ -7137,30 +7733,31 @@ async function viewSignup(t) {
           </button>
           ${tiles.map((t, i) => `
             <button type="button" class="gal-tile" data-gal-idx="${i}">
-              <img src="${esc(t.thumb)}" alt="Recent photo">
+              <img src="${esc(t.thumb)}" alt="Recent photo" loading="lazy">
             </button>`).join('')}
         </div>
-        <button type="button" class="btn primary wide" id="gal-browse">Browse Photos &amp; Albums</button>
+      </div>
+      <div class="gal-sheet-foot">
+        <button type="button" class="btn primary wide" id="gal-browse">Browse All Photos &amp; Albums</button>
       </div>`);
-    card.classList.add('gal-card');
 
-    $('#gal-cancel', card)?.addEventListener('click', closeModal);
+    $('#gal-cancel', sheet)?.addEventListener('click', () => closeSheet(true));
     const openSystemAlbums = () => {
-      closeModal();
+      closeSheet(false);
       newStudioCtrl?.openLibrary(activeTabIdx, { allowMulti: true, targetDest: 'post' });
     };
-    $('#gal-albums-btn', card)?.addEventListener('click', openSystemAlbums);
-    $('#gal-browse', card)?.addEventListener('click', openSystemAlbums);
-    $('#gal-cam-tile', card)?.addEventListener('click', () => {
-      closeModal();
+    $('#gal-albums-btn', sheet)?.addEventListener('click', openSystemAlbums);
+    $('#gal-browse', sheet)?.addEventListener('click', openSystemAlbums);
+    $('#gal-cam-tile', sheet)?.addEventListener('click', () => {
+      closeSheet(false);
       newStudioCtrl?.openCamera(activeTabIdx, { defaultDest: 'post', defaultAspect: '9:16' });
     });
-    $('#gal-grid', card)?.addEventListener('click', async ev => {
+    $('#gal-grid', sheet)?.addEventListener('click', async ev => {
       const tile = ev.target.closest('[data-gal-idx]');
       if (!tile) return;
       const item = tiles[+tile.dataset.galIdx];
       if (!item) return;
-      closeModal();
+      closeSheet(false);
       try {
         const resp = await fetch(item.full);
         const blob = await resp.blob();
