@@ -3,7 +3,7 @@
 // - Exact 1:1-ish caramel-leather shutter icon matching #tab-new on bottom bar
 // - Native Swift PhotoKit Album Picker bridge (v2.5 IPA) + Direct Save to Photos
 
-import { FILTERS, filterToCss } from './filters.js?v=32';
+import { FILTERS, filterToCss } from './filters.js?v=33';
 
 const CAM_FILTERS = ['normal', 'sunday', 'coast', 'honey', 'dusk', 'faded', 'polar', 'ember', 'noir', 'sepia', 'chrome'];
 const LAST_THUMB_KEY = 'rg-last-photo-thumb';
@@ -260,30 +260,28 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
 
   root.innerHTML = `
     <div class="rg-cam-top">
-      <div class="rg-cam-top-group">
-        <button type="button" class="rg-cam-pill" id="rgc-flash" aria-label="Flash">
+      <button type="button" class="rg-cam-pill icon-only" id="rgc-close" aria-label="Close camera">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <div class="rg-cam-capsule">
+        <button type="button" class="rg-cam-cap-btn" id="rgc-flash" aria-label="Flash">
           <span id="rgc-flash-ico" style="display:inline-flex">${flashOnSvg}</span>
           <span id="rgc-flash-lbl">Auto</span>
         </button>
-        <button type="button" class="rg-cam-pill on" id="rgc-grid" aria-label="Toggle grid">
+        <button type="button" class="rg-cam-cap-btn on" id="rgc-grid" aria-label="Toggle grid">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>
         </button>
-        <button type="button" class="rg-cam-pill ${frameAspect !== '9:16' ? 'on' : ''}" id="rgc-ar" aria-label="Frame aspect ratio">
+        <button type="button" class="rg-cam-cap-btn ${frameAspect !== '9:16' ? 'on' : ''}" id="rgc-ar" aria-label="Frame aspect ratio">
           <span id="rgc-ar-lbl">${arLblInit}</span>
         </button>
-        <button type="button" class="rg-cam-pill" id="rgc-flt-btn" aria-label="Live filters">
+        <button type="button" class="rg-cam-cap-btn" id="rgc-flt-btn" aria-label="Live filters">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9.5" cy="9.5" r="5"/><circle cx="14.5" cy="14.5" r="5"/></svg>
           <span id="rgc-flt-lbl">Filter</span>
         </button>
       </div>
-      <div class="rg-cam-top-group">
-        <button type="button" class="rg-cam-pill icon-only" id="rgc-flip" aria-label="Flip camera">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10l-2-2m2 2-2 2M17 17H7l2 2m-2-2 2-2"/></svg>
-        </button>
-        <button type="button" class="rg-cam-pill icon-only" id="rgc-close" aria-label="Close camera">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-        </button>
-      </div>
+      <button type="button" class="rg-cam-pill icon-only" id="rgc-flip" aria-label="Flip camera">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10l-2-2m2 2-2 2M17 17H7l2 2m-2-2 2-2"/></svg>
+      </button>
     </div>
 
     <div class="rg-cam-rec-pill" id="rgc-rec-pill" hidden>

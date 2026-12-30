@@ -1,14 +1,14 @@
-import { api, DEMO } from './api.js?v=32';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=32';
+import { api, DEMO } from './api.js?v=33';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=33';
 import {
   FILTERS, ASPECT_PRESETS, defaultEdits, loadImage, renderFrame, renderSquare, resolveAspectRatio,
   canvasToBlob, compressCanvas, makeThumbCanvas, compressVideo, cropRect, filterToCss, renderVideoPoster,
-} from './filters.js?v=32';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=32';
+} from './filters.js?v=33';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=33';
 import {
   openRetrogramCamera, openNativeGalleryPicker, getLatestPhotoThumb,
   rememberLatestPhotoFromCanvas, saveMediaToPhotos,
-} from './camera.js?v=32';
+} from './camera.js?v=33';
 
 let newStudioCtrl = null;
 let latestUserPhotoUrl = '';
@@ -1782,14 +1782,11 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
     timer = setTimeout(() => advance(1), remainingMs);
   };
 
-  const HEART_OUTLINE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.8s-7.4-4.5-9.5-9.2C1 8.1 3.1 4 7.2 4c2.2 0 3.7 1.2 4.8 2.9C13.1 5.2 14.6 4 16.8 4c4.1 0 6.2 4.1 4.7 7.6-2.1 4.7-9.5 9.2-9.5 9.2z"/></svg>';
-  const HEART_FILLED_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.3s-7.7-4.7-9.8-9.5C.6 8.1 2.8 3.7 7 3.7c2.3 0 3.8 1.2 5 3 1.2-1.8 2.7-3 5-3 4.2 0 6.4 4.4 4.8 8.1-2.1 4.8-9.8 9.5-9.8 9.5z"/></svg>';
-  const SEND_PLANE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 3.5 10 15"/><path d="M21.5 3.5 14.5 21 10 14 3 9.5 21.5 3.5z"/></svg>';
   const EYE_PEOPLE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
   const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
   const STAR_HL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.9 6.2L22 9.2l-5 4.9 1.2 6.9L12 17.7 5.8 21 7 14.1 2 9.2l7.1-1L12 2z"/></svg>';
   const SAVE_DL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
-  const CAM_ADD_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/><circle cx="12" cy="13.5" r="3.4"/></svg>';
+  const CAM_ADD_SVG = ICON.camera;
 
   const render = () => {
     clearTimeout(timer);
@@ -1850,8 +1847,8 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
           <form id="sv-reply-form" style="display:flex;flex:1;align-items:center;gap:8px;min-width:0">
             <input id="sv-reply" type="text" maxlength="400" placeholder="Send message" autocomplete="off">
           </form>
-          <button type="button" class="sv-icon-btn ${s.liked_by_me ? 'liked' : ''}" id="sv-like-btn" aria-label="${s.liked_by_me ? 'Unlike story' : 'Like story'}">${s.liked_by_me ? HEART_FILLED_SVG : HEART_OUTLINE_SVG}</button>
-          <button type="button" class="sv-icon-btn" id="sv-send-btn" aria-label="Send message">${SEND_PLANE_SVG}</button>
+          <button type="button" class="sv-icon-btn ${s.liked_by_me ? 'liked' : ''}" id="sv-like-btn" aria-label="${s.liked_by_me ? 'Unlike story' : 'Like story'}">${ICON.heart}</button>
+          <button type="button" class="sv-icon-btn" id="sv-send-btn" aria-label="Send message">${ICON.send}</button>
         `}
       </div>
     </div>`;
@@ -2050,7 +2047,7 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
                     <b class="uname-wrap">${esc(v.user.username)}${vbadge(v.user)}</b>
                     <small class="${v.liked ? 'liked-note' : ''}">${v.liked ? '♥ Liked your story · ' : ''}${timeAgo(v.viewed_at)}</small>
                   </a>
-                  <a class="sv-viewer-dm" href="#/direct/${esc(v.user.id)}" data-ins-go="1" aria-label="Message @${esc(v.user.username)}">${SEND_PLANE_SVG}</a>
+                  <a class="sv-viewer-dm" href="#/direct/${esc(v.user.id)}" data-ins-go="1" aria-label="Message @${esc(v.user.username)}">${ICON.send}</a>
                 </div>`).join('') : '<div class="sv-ins-empty">No one has seen this yet.</div>'}
             </div>
           </div>`;
@@ -2322,7 +2319,6 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
         const nextLiked = !s.liked_by_me;
         s.liked_by_me = nextLiked;
         likeBtn.classList.toggle('liked', nextLiked);
-        likeBtn.innerHTML = nextLiked ? HEART_FILLED_SVG : HEART_OUTLINE_SVG;
         likeBtn.setAttribute('aria-label', nextLiked ? 'Unlike story' : 'Like story');
         haptic(nextLiked ? 'medium' : 'light');
         try {
@@ -2330,7 +2326,6 @@ function openStoryViewer(groups, startGroupIdx = 0, { isHighlight = false, highl
         } catch (err) {
           s.liked_by_me = !nextLiked;
           likeBtn.classList.toggle('liked', !nextLiked);
-          likeBtn.innerHTML = !nextLiked ? HEART_FILLED_SVG : HEART_OUTLINE_SVG;
           toast(err.message);
         }
       });
@@ -2489,6 +2484,7 @@ function openCreateGroupModal() {
 let routedAs = null;
 const postCache = new Map();
 let topActionHandler = null;
+let topLeftActionHandler = null;
 let activeTabIdx = 0;
 let tabStates = []; // 5 persistent mounted tab contexts
 let navStack = [];  // Pushed overlay layers (UINavigationController stack)
@@ -2533,6 +2529,19 @@ function setTopAction(label, onClick, ctx = null) {
   topActionHandler = onClick;
 }
 
+function setTopLeftAction(label, onClick, ctx = null) {
+  if (ctx) {
+    ctx.topLeftAction = label ? { label, onClick } : null;
+    if (!ctx.isVisible()) return;
+  }
+  const btn = $('#top-left-action');
+  if (!btn) return;
+  if (!label) { btn.hidden = true; topLeftActionHandler = null; return; }
+  btn.textContent = label;
+  btn.hidden = false;
+  topLeftActionHandler = onClick;
+}
+
 function setCleanup(fn, ctx = null) {
   const target = ctx || activeCtx();
   if (!target) return;
@@ -2561,6 +2570,7 @@ function makeTabCtx(spec, el) {
     gen: 0,
     titleHtml: null,
     topAction: null,
+    topLeftAction: null,
     cleanup: null,
     onActivate: null,
     refresh: null,
@@ -2582,6 +2592,7 @@ function makeTabCtx(spec, el) {
       }
     },
     setTopAction: (label, fn) => setTopAction(label, fn, ctx),
+    setTopLeftAction: (label, fn) => setTopLeftAction(label, fn, ctx),
     setCleanup: fn => setCleanup(fn, ctx),
     mount: () => {
       if (ctx.cleanup) { try { ctx.cleanup(); } catch {} ctx.cleanup = null; }
@@ -2589,6 +2600,7 @@ function makeTabCtx(spec, el) {
       ctx._activeGen = ctx.gen;
       ctx.titleHtml = null;
       ctx.topAction = null;
+      ctx.topLeftAction = null;
       spec.run(ctx).catch(e => {
         console.error(e);
         ctx.paint(errorBox(e.message || String(e)));
@@ -2610,6 +2622,7 @@ function makeLayerCtx(path, outerEl, bodyEl, dimEl, fn, args, isDm) {
     alive: true,
     titleHtml: null,
     topAction: null,
+    topLeftAction: null,
     cleanup: null,
     isAlive: () => ctx.alive,
     isVisible: () => navStack.length > 0 && navStack[navStack.length - 1] === ctx,
@@ -2744,9 +2757,11 @@ function syncChrome() {
     document.documentElement.style.removeProperty('--kb-safe-bottom');
   }
 
-  $('#back-btn').hidden = !top;
+  $('#back-btn').hidden = !top || !!ctx?.topLeftAction;
+  if (ctx?.topLeftAction) setTopLeftAction(ctx.topLeftAction.label, ctx.topLeftAction.onClick);
+  else setTopLeftAction(null);
   const topCreate = $('#top-create');
-  if (topCreate) topCreate.hidden = !!top || activeTabIdx !== 0;
+  if (topCreate) topCreate.hidden = !!top || activeTabIdx !== 0 || !!ctx?.topLeftAction;
   $('#top-direct').hidden = !!top || activeTabIdx !== 0;
 
   let title = null;
@@ -5324,12 +5339,11 @@ async function viewNew(t) {
       </div>
 
       <div id="editor" hidden>
-        <!-- Destination Switcher (Cancel | Feed Post vs Your Story | Save to Photos) -->
+        <!-- Destination Switcher (Feed Post vs Your Story | Save to Photos) — Cancel sits cleanly top-left on the leather bar! -->
         <div class="studio-dest-bar">
-          <button type="button" class="studio-cancel-top" id="studio-cancel-top">Cancel</button>
           <div class="segmented" id="dest-mode">
-            <button type="button" data-dest="post" aria-pressed="true">Post</button>
-            <button type="button" data-dest="story" aria-pressed="false">Story</button>
+            <button type="button" data-dest="post" aria-pressed="true">Feed Post</button>
+            <button type="button" data-dest="story" aria-pressed="false">Your Story</button>
           </div>
           <button type="button" class="studio-save-btn" id="save-photos" title="Save to Photos">${saveIconSvg}<span>Save</span></button>
         </div>
@@ -5423,7 +5437,6 @@ async function viewNew(t) {
 
         <div class="upload-bar" id="upload-bar" hidden><i></i></div>
         <div class="studio-actions-row">
-          <button type="button" class="btn danger" id="studio-cancel">Cancel</button>
           <button type="button" class="btn" id="studio-retake">Camera</button>
           <button type="button" class="btn" id="change">Library</button>
           <button type="button" class="btn primary" id="share">Share Post</button>
@@ -5459,7 +5472,7 @@ async function viewNew(t) {
     $('#caption').placeholder = isStory ? 'Add a story caption…' : 'Write a caption… add #hashtags or @mentions';
     $('#share').textContent = isStory ? 'Share to Story' : 'Share Post';
     if (mediaKind) {
-      setTopAction(isStory ? 'Share Story' : 'Share', () => $('#share')?.click());
+      t.setTopAction(isStory ? 'Share Story' : 'Share', () => $('#share')?.click());
     }
     renderSlideTray();
     if (mediaKind === 'image') draw();
@@ -5509,7 +5522,7 @@ async function viewNew(t) {
     renderMusicSlot();
     syncAspectUI();
     syncDestUI();
-    setTopAction(null);
+    t.setTopAction(null);
     if (goBack) {
       const targetTab = (returnTabIdx >= 0 && returnTabIdx !== 2 && returnTabIdx <= 4) ? returnTabIdx : 0;
       clearNavStackImmediate();
@@ -5672,8 +5685,8 @@ async function viewNew(t) {
     haptic('light');
     resetEditor({ goBack: true });
   };
-  $('#studio-cancel').addEventListener('click', cancelStudio);
-  $('#studio-cancel-top').addEventListener('click', cancelStudio);
+  // Consistent native iOS placement: Cancel always sits top-left on the leather header bar in Share!
+  t.setTopLeftAction('Cancel', cancelStudio);
 
   $('#dest-mode').addEventListener('click', e => {
     const b = e.target.closest('button[data-dest]');
@@ -6886,25 +6899,25 @@ async function viewSignup(t) {
       if (tiles.length >= 11) break;
     }
     const card = openModalCard(`
-      <div class="gal-sheet-head">
-        <h3 style="margin:0">New Post</h3>
-        <button type="button" class="gal-album-btn" id="gal-albums-btn">Recents / Albums ▾</button>
+      <div class="gal-leather-bar">
+        <button type="button" class="gal-bar-btn" id="gal-cancel">Cancel</button>
+        <span class="gal-bar-title">New Post</span>
+        <button type="button" class="gal-bar-btn" id="gal-albums-btn">Albums ▾</button>
       </div>
-      <p class="modal-sub" style="margin-bottom:0">Take a photo or choose from your Photos app &amp; albums.</p>
-      <div class="gal-grid" id="gal-grid">
-        <button type="button" class="gal-tile cam-tile" id="gal-cam-tile">
-          ${ICON.camera}
-          <span>Camera</span>
-        </button>
-        ${tiles.map((t, i) => `
-          <button type="button" class="gal-tile" data-gal-idx="${i}">
-            <img src="${esc(t.thumb)}" alt="Recent photo">
-          </button>`).join('')}
-      </div>
-      <div class="row" style="padding:0">
-        <button type="button" class="btn" id="gal-cancel">Cancel</button>
-        <button type="button" class="btn primary" id="gal-browse">Browse Photos &amp; Albums</button>
+      <div class="gal-body">
+        <div class="gal-grid" id="gal-grid">
+          <button type="button" class="gal-tile cam-tile" id="gal-cam-tile">
+            ${ICON.camera}
+            <span>Camera</span>
+          </button>
+          ${tiles.map((t, i) => `
+            <button type="button" class="gal-tile" data-gal-idx="${i}">
+              <img src="${esc(t.thumb)}" alt="Recent photo">
+            </button>`).join('')}
+        </div>
+        <button type="button" class="btn primary wide" id="gal-browse">Browse Photos &amp; Albums</button>
       </div>`);
+    card.classList.add('gal-card');
 
     $('#gal-cancel', card)?.addEventListener('click', closeModal);
     const openSystemAlbums = () => {
@@ -6951,7 +6964,7 @@ async function viewSignup(t) {
 
     const pop = document.createElement('div');
     pop.className = 'create-menu-pop';
-    pop.innerHTML = `
+    pop.innerHTML = `<div class="create-menu-inner">
       <button type="button" class="create-menu-item" id="cm-post">
         <span class="create-menu-ico">${ICON.grid}</span>
         <span>Post<span class="create-menu-sub">Photos, albums &amp; camera</span></span>
@@ -6959,7 +6972,8 @@ async function viewSignup(t) {
       <button type="button" class="create-menu-item" id="cm-story">
         <span class="create-menu-ico">${ICON.camera}</span>
         <span>Story<span class="create-menu-sub">Open 9:16 Retrogram camera</span></span>
-      </button>`;
+      </button>
+    </div>`;
     document.body.appendChild(pop);
 
     $('#cm-post', pop).addEventListener('click', () => {
@@ -6982,6 +6996,7 @@ async function viewSignup(t) {
     if (navStack.length) commitPopAnimated({ syncHistory: true });
     else go('/');
   });
+  $('#top-left-action')?.addEventListener('click', () => { closeCreateMenu(); if (topLeftActionHandler) topLeftActionHandler(); });
   $('#top-action').addEventListener('click', () => { closeCreateMenu(); if (topActionHandler) topActionHandler(); });
   // Tap top leather bar to smoothly scroll the active screen to top (classic iOS behavior!)
   $('.topbar')?.addEventListener('click', e => {
