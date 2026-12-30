@@ -26,13 +26,14 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
-  async function copySiteLink(customMsg) {
+  async function copySiteLink(customMsg, triggerBtn) {
     const url = location.hash && /^#\/u\/[a-z0-9_.]{2,30}$/i.test(location.hash)
       ? `${SITE_URL}${location.hash}`
       : SITE_URL;
+    let copied = false;
     try {
       await navigator.clipboard.writeText(url);
-      showToast(customMsg || 'Link copied! Paste it into Safari.');
+      copied = true;
     } catch {
       const ta = document.createElement('textarea');
       ta.value = url;
@@ -40,11 +41,38 @@
       ta.style.opacity = '0';
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand('copy'); showToast(customMsg || 'Link copied! Paste it into Safari.'); }
-      catch { showToast(url); }
+      try { copied = document.execCommand('copy'); } catch {}
       ta.remove();
     }
+    showToast(copied ? (customMsg || 'Link copied — paste it into Safari!') : url);
+    if (copied && triggerBtn) {
+      const label = triggerBtn.querySelector('[data-copy-label]');
+      if (label) {
+        const orig = label.textContent;
+        label.textContent = 'Copied! Open in Safari';
+        setTimeout(() => { label.textContent = orig; }, 2200);
+      }
+    }
   }
+
+  // Full-color Apple Safari Compass Icon (classic glossy blue dial + red/white needle)
+  const SAFARI_ICON_SVG = (id) => `
+    <svg class="lp-safari-badge-ico" viewBox="0 0 48 48" aria-hidden="true">
+      <defs>
+        <linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#38baff"/>
+          <stop offset="100%" stop-color="#0066e6"/>
+        </linearGradient>
+      </defs>
+      <circle cx="24" cy="24" r="22" fill="url(#${id})" stroke="#ffffff" stroke-width="2.2"/>
+      <circle cx="24" cy="24" r="18.2" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="1.3" stroke-dasharray="1.6 3.8"/>
+      <polygon points="24,24 20.2,20.2 35,13 27.8,27.8" fill="#ff3b30"/>
+      <polygon points="24,24 27.8,27.8 13,35 20.2,20.2" fill="#ffffff"/>
+      <circle cx="24" cy="24" r="2.1" fill="#e5e5ea"/>
+    </svg>`;
+
+  const SHARE_INLINE = `<span class="lp-inline-chip blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>Share</span>`;
+  const PLUS_INLINE = `<span class="lp-inline-chip ios"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></svg>Add to Home Screen</span>`;
 
   // 1. Theme toggle (syncs with Retrogram's saved preference & Safari top theme-color)
   const themeBtn = $('#lp-theme-btn');
@@ -56,7 +84,7 @@
       themeBtn.setAttribute('aria-label', dark ? 'Switch to Light Mode' : 'Switch to Dark Mode');
       themeBtn.innerHTML = dark
         ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
-        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11z"/></svg>';
+        : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/></svg>';
     }
   };
   syncThemeIcon();
@@ -65,7 +93,6 @@
     document.documentElement.dataset.theme = next;
     try { localStorage.setItem('retrogram-theme', next); } catch {}
     syncThemeIcon();
-    // Auto-match phone showcase preview when toggling Dark Mode!
     if (next === 'dark') selectScreen('dark');
     else selectScreen('feed');
   });
@@ -82,7 +109,7 @@
       box.hidden = false;
       const s3 = $('#lp-step3-text');
       if (s3) {
-        s3.innerHTML = `Tap the new <b>Retrogram</b> icon on your Home Screen. It launches full-screen as the real app — sign up, search <b>@${who}</b>, and turn on push alerts in Settings.`;
+        s3.innerHTML = `Tap the new <b>Retrogram</b> icon on your Home Screen. It launches full-screen automatically — sign up, search <b>@${who}</b>, and turn on push alerts in Settings.`;
       }
     }
   }
@@ -91,8 +118,8 @@
 
   // 3. Interactive iPhone preview switcher
   const CAPTIONS = {
-    feed: 'Chronological square feed with 16 retro film filters, Stories, and music tracks.',
-    dm: 'Mutuals-only Direct chat styled with classic glossy bubbles, replies, and photo sharing.',
+    feed: 'Chronological square feed with 16 vintage film filters, Stories, and music tracks.',
+    dm: 'Mutuals-only Direct chat styled with 2011 glossy bubbles, replies, and photo drops.',
     dark: 'Adaptive charcoal Dark Mode with deep brown leather accents and native swipe gestures.',
   };
   function selectScreen(key) {
@@ -126,65 +153,79 @@
   // 5. Smart Browser Detection Banner + Safari Floating Helper
   const detectEl = $('#lp-detect');
   const qrBox = $('#lp-qr-box');
+  const installBody = $('#lp-install-body');
   const safariBar = $('#lp-safari-bar');
 
-  const ICON_COMPASS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><polygon points="16.2 7.8 14 14 7.8 16.2 10 10 16.2 7.8" fill="currentColor" stroke="none"/></svg>';
-  const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M8.5 12.5l2.3 2.3 4.8-5.2"/></svg>';
-  const ICON_PHONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10.5 5.5h3M11.5 18.5h1"/></svg>';
+  const hideQr = () => {
+    if (qrBox) qrBox.hidden = true;
+    installBody?.classList.add('no-qr');
+  };
 
   if (isInAppIOS || isOtherIOSBrowser) {
     const label = isOtherIOSBrowser ? 'another iPhone browser' : 'an in-app browser';
     detectEl.className = 'lp-detect warn';
     detectEl.innerHTML = `
-      <div class="lp-detect-body">
-        <div class="lp-detect-title">${ICON_COMPASS}<span>Open in Safari first to install</span></div>
-        <p class="lp-detect-text">You’re viewing this in <b>${label}</b>. Apple only lets you add Retrogram to your Home Screen from <b>Safari</b>. Tap the Safari compass icon (or <b>••• → Open in Safari</b>), or copy the link below and paste it into Safari.</p>
+      <div class="lp-detect-left">
+        ${SAFARI_ICON_SVG('saf-det-warn')}
+        <div class="lp-detect-copy">
+          <b>Open in Apple Safari first to install</b>
+          <p>You’re in <b>${label}</b>. Apple only lets you add Home Screen apps from <b>Safari</b> — tap the blue Safari compass icon in the corner (or <b>••• → Open in Safari</b>), or copy the link below.</p>
+        </div>
       </div>
       <div class="lp-detect-act">
-        <button type="button" class="lp-cta primary" id="lp-detect-copy" style="min-height:40px;padding:0 15px;font-size:13.5px">Copy Link for Safari</button>
+        <button type="button" class="lp-cta primary" id="lp-detect-copy" style="min-height:38px;padding:0 14px;font-size:13px">Copy Link for Safari</button>
       </div>`;
-    $('#lp-detect-copy')?.addEventListener('click', () => copySiteLink('Copied! Open Safari and paste into the address bar.'));
+    $('#lp-detect-copy')?.addEventListener('click', e => copySiteLink('Copied! Open Safari and paste into the address bar.', e.currentTarget));
     selectGuide('inapp');
-    if (qrBox) qrBox.hidden = true;
+    hideQr();
   } else if (isSafariIOS) {
-    detectEl.className = 'lp-detect ok';
+    detectEl.className = 'lp-detect';
     detectEl.innerHTML = `
-      <div class="lp-detect-body">
-        <div class="lp-detect-title">${ICON_CHECK}<span>You’re in Safari — ready to install!</span></div>
-        <p class="lp-detect-text">Follow the 3 quick taps below. Once <b>Retrogram</b> is on your Home Screen, tap its icon to launch the full app automatically.</p>
+      <div class="lp-detect-left">
+        ${SAFARI_ICON_SVG('saf-det-ok')}
+        <div class="lp-detect-copy">
+          <b>You’re in Safari — 3 quick taps below</b>
+          <p>Tap ${SHARE_INLINE} at the bottom of Safari, choose ${PLUS_INLINE}, then open Retrogram from your Home Screen.</p>
+        </div>
       </div>`;
     selectGuide('safari');
-    if (qrBox) qrBox.hidden = true;
+    hideQr();
     if (safariBar) safariBar.hidden = false;
   } else if (isAndroid) {
-    detectEl.className = 'lp-detect ok';
+    detectEl.className = 'lp-detect';
     detectEl.innerHTML = `
-      <div class="lp-detect-body">
-        <div class="lp-detect-title">${ICON_PHONE}<span>Install Retrogram on Android</span></div>
-        <p class="lp-detect-text">Tap the <b>⋮</b> menu in Chrome and choose <b>Add to Home screen</b> or <b>Install app</b>. Retrogram opens full-screen like a native app.</p>
+      <div class="lp-detect-left">
+        ${SAFARI_ICON_SVG('saf-det-and')}
+        <div class="lp-detect-copy">
+          <b>Install Retrogram on Android Chrome</b>
+          <p>Tap the <b>⋮</b> menu in Chrome and pick <b>Install app</b> or <b>Add to Home screen</b> to open Retrogram full-screen.</p>
+        </div>
       </div>
       <div class="lp-detect-act" id="lp-android-cta"></div>`;
     selectGuide('android');
-    if (qrBox) qrBox.hidden = true;
+    hideQr();
   } else {
     detectEl.className = 'lp-detect';
     detectEl.innerHTML = `
-      <div class="lp-detect-body">
-        <div class="lp-detect-title">${ICON_COMPASS}<span>Designed for your iPhone Home Screen</span></div>
-        <p class="lp-detect-text">Scan the QR code below with your iPhone Camera or open <b>retrogramapp.github.io</b> in <b>Safari</b>, then tap <b>Share → Add to Home Screen</b>.</p>
+      <div class="lp-detect-left">
+        ${SAFARI_ICON_SVG('saf-det-desk')}
+        <div class="lp-detect-copy">
+          <b>Made for your iPhone Home Screen via Safari</b>
+          <p>Scan the instant-print QR code on the right with your iPhone Camera to open in <b>Safari</b>, then tap ${SHARE_INLINE} → ${PLUS_INLINE}.</p>
+        </div>
       </div>`;
     selectGuide('safari');
     if (qrBox) qrBox.hidden = false;
+    installBody?.classList.remove('no-qr');
   }
 
   // Android one-tap install prompt if Chrome provides it
-  let deferredInstall = null;
   window.addEventListener('beforeinstallprompt', e => {
     e.preventDefault();
-    deferredInstall = e;
+    let deferredInstall = e;
     const slot = $('#lp-android-cta');
     if (slot && !$('#lp-install-native')) {
-      slot.innerHTML = '<button type="button" class="lp-cta primary" id="lp-install-native" style="min-height:40px;padding:0 16px;font-size:13.5px">Install App</button>';
+      slot.innerHTML = '<button type="button" class="lp-cta primary" id="lp-install-native" style="min-height:38px;padding:0 15px;font-size:13px">Install App</button>';
       $('#lp-install-native').addEventListener('click', async () => {
         if (!deferredInstall) return;
         deferredInstall.prompt();
@@ -195,13 +236,15 @@
   });
 
   // 6. Buttons & Smooth Anchors
-  $$('[data-copy-link]').forEach(btn => btn.addEventListener('click', () => copySiteLink()));
+  $$('[data-copy-link]').forEach(btn => btn.addEventListener('click', () => copySiteLink(null, btn)));
   $('#lp-safari-bar-close')?.addEventListener('click', () => { if (safariBar) safariBar.hidden = true; });
   $('#lp-open-web')?.addEventListener('click', () => {
     try { sessionStorage.setItem('rg-web-app', '1'); } catch {}
   });
-  $$('a[href="#lp-install"]').forEach(a => a.addEventListener('click', e => {
+  $$('a[href="#lp-install"], a[href="#lp-darkroom"]').forEach(a => a.addEventListener('click', e => {
+    const target = $(a.getAttribute('href'));
+    if (!target) return;
     e.preventDefault();
-    $('#lp-install')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }));
 })();
