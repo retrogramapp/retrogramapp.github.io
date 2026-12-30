@@ -1,19 +1,19 @@
-import { api, DEMO } from './api.js?v=35';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=35';
+import { api, DEMO } from './api.js?v=36';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=36';
 import {
   FILTERS, ASPECT_PRESETS, defaultEdits, loadImage, renderFrame, renderSquare, resolveAspectRatio,
   canvasToBlob, compressCanvas, makeThumbCanvas, compressVideo, cropRect, filterToCss, renderVideoPoster,
-} from './filters.js?v=35';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=35';
+} from './filters.js?v=36';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=36';
 import {
   openRetrogramCamera, openNativeGalleryPicker, getLatestPhotoThumb,
   rememberLatestPhotoFromCanvas, saveMediaToPhotos,
-} from './camera.js?v=35';
+} from './camera.js?v=36';
 import {
   getNativeManifest, hasNativeCap,
   nativePhotosListAlbums, nativePhotosGetAssets, nativePhotosExportAsset,
   nativeGetLocation, nativeSetBadgeCount, nativeReloadApp, nativeOpenSettings,
-} from './native-bridge.js?v=35';
+} from './native-bridge.js?v=36';
 
 let newStudioCtrl = null;
 let latestUserPhotoUrl = '';
