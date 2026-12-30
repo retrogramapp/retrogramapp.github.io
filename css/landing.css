@@ -755,25 +755,183 @@ html[data-theme="dark"] .lp-inline-chip.ios {
   flex-shrink: 0;
 }
 
-/* ---------- Authentic iOS Safari UI Visual Mockups ---------- */
+/* ---------- Authentic Modern iOS Safari Liquid Glass UI Mockups ---------- */
 
-/* 1. iOS Safari Bottom Toolbar Mockup */
-.lp-safari-toolbar {
-  border-radius: 10px;
-  background: #f2f2f7;
+.lp-old-ios-hint {
+  display: inline;
+  opacity: .84;
+  font-size: 11.5px;
+}
+
+.lp-safari-v2-art {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Safari Page Menu Popover (Ask Siri / Share / Add to Bookmarks) */
+.lp-safari-menu-pop {
+  border-radius: 12px;
+  background: rgba(246, 246, 248, .96);
   border: 1px solid #d2d2d7;
-  padding: 9px 12px;
+  box-shadow: 0 8px 18px rgba(42, 32, 26, .12);
+  overflow: hidden;
+  width: 86%;
+  margin-left: 10%;
+}
+
+html[data-theme="dark"] .lp-safari-menu-pop {
+  background: #28282b;
+  border-color: #3e3e43;
+  box-shadow: 0 10px 22px rgba(0, 0, 0, .55);
+}
+
+.lp-safari-menu-row {
+  padding: 6px 10px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  position: relative;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #1c1c1e;
+  border-bottom: 1px solid #e4e4e8;
 }
 
-html[data-theme="dark"] .lp-safari-toolbar {
-  background: #2c2c2e;
-  border-color: #3d3d42;
+.lp-safari-menu-row:last-child { border-bottom: none; }
+.lp-safari-menu-row.dim { color: #8e8e93; }
+html[data-theme="dark"] .lp-safari-menu-row { color: #f2f2f5; border-bottom-color: #39393e; }
+html[data-theme="dark"] .lp-safari-menu-row.dim { color: #8e8e95; }
+
+.lp-safari-menu-row svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 
+.lp-safari-menu-row.active {
+  background: #ffffff;
+  color: #0066e6;
+  font-weight: 700;
+  padding: 8px 10px;
+  box-shadow: inset 0 0 0 2px #007aff;
+}
+
+html[data-theme="dark"] .lp-safari-menu-row.active {
+  background: #36383e;
+  color: #6ab4ff;
+  box-shadow: inset 0 0 0 2px #409cff;
+}
+
+.lp-tap-tag {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #007aff;
+  color: #fff;
+}
+
+/* Modern iOS Safari Liquid Glass Bottom Pill Bar: (<) [ ≡  retrogramapp.github.io  ↻ ] (❐) */
+.lp-safari-glass-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lp-glass-circle {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: rgba(242, 242, 247, .94);
+  border: 1px solid #d1d1d6;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .08), inset 0 1px 0 rgba(255, 255, 255, .9);
+  color: #3a3a3c;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html[data-theme="dark"] .lp-glass-circle {
+  background: #28282b;
+  border-color: #3f3f45;
+  color: #e5e5ea;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .1);
+}
+
+.lp-glass-circle svg { width: 14px; height: 14px; }
+
+.lp-glass-pill {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px 0 4px;
+  border-radius: 999px;
+  background: rgba(242, 242, 247, .96);
+  border: 1px solid #d1d1d6;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .09), inset 0 1px 0 rgba(255, 255, 255, .95);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+html[data-theme="dark"] .lp-glass-pill {
+  background: #28282b;
+  border-color: #3f3f45;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .12);
+}
+
+.lp-glass-lines-spot {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: rgba(0, 122, 255, .16);
+  border: 2px solid #007aff;
+  color: #007aff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 4px rgba(0, 122, 255, .16);
+  animation: lp-pulse 2.2s ease-in-out infinite;
+}
+
+html[data-theme="dark"] .lp-glass-lines-spot {
+  background: rgba(64, 156, 255, .24);
+  border-color: #409cff;
+  color: #6ab4ff;
+  box-shadow: 0 0 0 4px rgba(64, 156, 255, .18);
+}
+
+.lp-glass-lines-spot svg { width: 14px; height: 14px; }
+
+.lp-glass-url {
+  flex: 1;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #1c1c1e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+}
+
+html[data-theme="dark"] .lp-glass-url { color: #f2f2f5; }
+
+.lp-glass-reload {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: #636366;
+}
+
+html[data-theme="dark"] .lp-glass-reload { color: #aeaeb2; }
+
+/* Shared Icon Helpers */
 .lp-tb-ico {
   width: 17px;
   height: 17px;
@@ -782,32 +940,6 @@ html[data-theme="dark"] .lp-safari-toolbar {
 }
 
 .lp-tb-ico.dim { opacity: .45; }
-.lp-tb-ico.blue-soft { color: rgba(0, 122, 255, .65); }
-html[data-theme="dark"] .lp-tb-ico.blue-soft { color: rgba(88, 166, 255, .72); }
-
-.lp-tb-share-spot {
-  position: relative;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: rgba(0, 122, 255, .16);
-  border: 2px solid #007aff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: #007aff;
-  box-shadow: 0 0 0 4px rgba(0, 122, 255, .14);
-  animation: lp-pulse 2.2s ease-in-out infinite;
-}
-
-html[data-theme="dark"] .lp-tb-share-spot {
-  background: rgba(64, 156, 255, .22);
-  border-color: #409cff;
-  color: #409cff;
-  box-shadow: 0 0 0 4px rgba(64, 156, 255, .16);
-}
-
-.lp-tb-share-spot svg { width: 17px; height: 17px; }
 
 @keyframes lp-pulse {
   0%, 100% { box-shadow: 0 0 0 3px rgba(0, 122, 255, .16); }
@@ -815,7 +947,7 @@ html[data-theme="dark"] .lp-tb-share-spot {
 }
 
 .lp-tb-caption {
-  margin-top: 6px;
+  margin-top: 2px;
   text-align: center;
   font-size: 10.5px;
   font-weight: 700;
@@ -1495,7 +1627,7 @@ html[data-theme="dark"] .lp-footer-wm {
 
 .lp-safari-arrow {
   position: absolute;
-  left: 50%;
+  left: 30%;
   bottom: -7px;
   width: 14px;
   height: 14px;

@@ -71,6 +71,7 @@
       <circle cx="24" cy="24" r="2.1" fill="#e5e5ea"/>
     </svg>`;
 
+  const LINES_INLINE = `<span class="lp-inline-chip blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>3 lines</span>`;
   const SHARE_INLINE = `<span class="lp-inline-chip blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>Share</span>`;
   const PLUS_INLINE = `<span class="lp-inline-chip ios"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></svg>Add to Home Screen</span>`;
 
@@ -185,7 +186,7 @@
         ${SAFARI_ICON_SVG('saf-det-ok')}
         <div class="lp-detect-copy">
           <b>You’re in Safari — 3 quick taps below</b>
-          <p>Tap ${SHARE_INLINE} at the bottom of Safari, choose ${PLUS_INLINE}, then open Retrogram from your Home Screen.</p>
+          <p>Tap ${LINES_INLINE} on Safari’s address bar → ${SHARE_INLINE} → ${PLUS_INLINE}, then open Retrogram from your Home Screen.</p>
         </div>
       </div>`;
     selectGuide('safari');
@@ -211,7 +212,7 @@
         ${SAFARI_ICON_SVG('saf-det-desk')}
         <div class="lp-detect-copy">
           <b>Made for your iPhone Home Screen via Safari</b>
-          <p>Scan the instant-print QR code on the right with your iPhone Camera to open in <b>Safari</b>, then tap ${SHARE_INLINE} → ${PLUS_INLINE}.</p>
+          <p>Scan the QR code on the right with your iPhone Camera to open in <b>Safari</b>, then tap ${LINES_INLINE} → ${SHARE_INLINE} → ${PLUS_INLINE}.</p>
         </div>
       </div>`;
     selectGuide('safari');
