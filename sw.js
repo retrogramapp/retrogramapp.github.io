@@ -1,13 +1,15 @@
 // Retrogram PWA service worker: fast shell caching for iOS Home Screen launch
-const CACHE = 'retrogram-shell-v27';
+const CACHE = 'retrogram-shell-v28';
 const MEDIA_CACHE = 'retrogram-media-v1';
 const SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/style.css',
+  './css/camera.css',
   './css/landing.css',
   './js/config.js',
+  './js/camera.js',
   './js/landing.js',
   './js/media-cache.js',
   './js/api.js',

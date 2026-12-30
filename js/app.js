@@ -1,10 +1,11 @@
-import { api, DEMO } from './api.js?v=27';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=27';
+import { api, DEMO } from './api.js?v=28';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=28';
 import {
   FILTERS, defaultEdits, loadImage, renderSquare, canvasToBlob, compressCanvas,
   makeThumbCanvas, compressVideo, cropRect, filterToCss, renderVideoPoster,
-} from './filters.js?v=27';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=27';
+} from './filters.js?v=28';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=28';
+import { openRetrogramCamera } from './camera.js?v=28';
 
 // ---------------------------------------------------------------
 // Native iOS IPA Bridge (Haptics + Native Share Sheet) + Helpers
@@ -1318,8 +1319,10 @@ function openCreateStoryModal(onCreated) {
     <h3>Share to Your Story</h3>
     <p class="modal-sub">Disappears after 24 hours unless added to a Profile Highlight.</p>
     <input type="file" id="st-file" accept="image/*" hidden>
-    <div id="st-pick" style="text-align:center;padding:18px 0">
-      <button type="button" class="btn primary" id="st-choose">Choose Photo</button>
+    <input type="file" id="st-cam-file" accept="image/*" capture="environment" hidden>
+    <div id="st-pick" style="display:flex;gap:10px;justify-content:center;padding:18px 0">
+      <button type="button" class="btn primary" id="st-cam">Open Camera</button>
+      <button type="button" class="btn" id="st-choose">Photo Library</button>
     </div>
     <div id="st-edit" hidden>
       <div class="crop-circle-wrap" id="st-wrap" style="width:260px;height:260px">
@@ -1412,17 +1415,36 @@ function openCreateStoryModal(onCreated) {
     $('#sm-close', overlay).addEventListener('click', () => { stopAllMusic(); overlay.remove(); });
   };
 
-  $('#st-choose', card).addEventListener('click', () => $('#st-file', card).click());
-  $('#st-file', card).addEventListener('change', async e => {
-    const f = e.target.files[0];
+  const loadStoryFile = async (f, initialFilter = null) => {
     if (!f) return;
     try { src = await loadImage(f); } catch (err) { return toast(err.message); }
+    if (initialFilter && FILTERS[initialFilter]) {
+      filter = initialFilter;
+      $('#st-filters', card).querySelectorAll('button').forEach(x => {
+        const on = x.dataset.sf === filter;
+        x.style.borderColor = on ? 'var(--accent-2)' : '';
+        x.style.color = on ? 'var(--accent-2)' : '';
+        x.style.fontWeight = on ? 'bold' : '';
+      });
+    }
     $('#st-pick', card).hidden = true;
     $('#st-edit', card).hidden = false;
     draw();
     bindPanPinch($('#st-wrap', card), () => src, crop, draw);
     renderMusSlot();
+  };
+
+  $('#st-choose', card).addEventListener('click', () => $('#st-file', card).click());
+  $('#st-cam', card).addEventListener('click', () => {
+    openRetrogramCamera({
+      allowVideo: false,
+      onCapture: ({ file, filter: camFlt }) => loadStoryFile(file, camFlt),
+      onLibrary: () => $('#st-file', card).click(),
+      onSystemFallback: () => $('#st-cam-file', card).click(),
+    });
   });
+  $('#st-file', card).addEventListener('change', e => loadStoryFile(e.target.files[0]));
+  $('#st-cam-file', card).addEventListener('change', e => loadStoryFile(e.target.files[0]));
   $('#st-filters', card).addEventListener('click', e => {
     const b = e.target.closest('[data-sf]');
     if (!b) return;
@@ -4249,7 +4271,9 @@ async function viewDirectThread(ctx, otherUserId) {
       </div>
       ${isMutual ? `
         <form class="dm-compose" id="dm-form">
-          <label class="dm-cam" aria-label="Send photo">${ICON.camera}<input type="file" id="dm-photo" accept="image/*" hidden></label>
+          <button type="button" class="dm-cam" id="dm-cam-btn" aria-label="Send photo">${ICON.camera}</button>
+          <input type="file" id="dm-photo" accept="image/*" hidden>
+          <input type="file" id="dm-cam-sys" accept="image/*" capture="environment" hidden>
           <input type="text" id="dm-input" maxlength="1000" placeholder="Direct Message" autocomplete="off"
                  enterkeyhint="send" autocapitalize="sentences" autocorrect="on" spellcheck="true">
           <button class="btn sm primary dim" id="dm-send" type="submit">Send</button>
@@ -4468,9 +4492,7 @@ async function viewDirectThread(ctx, otherUserId) {
     inp.focus({ preventScroll: true });
   });
 
-  q('#dm-photo')?.addEventListener('change', e => {
-    const f = e.target.files[0];
-    e.target.value = '';
+  const sendDmPhotoFile = f => {
     if (!f) return;
     openDmPhotoPreview(f, peer.username, async (blob, caption) => {
       try {
@@ -4482,7 +4504,23 @@ async function viewDirectThread(ctx, otherUserId) {
         scrollEnd(true);
       } catch (err) { toast(err.message); }
     });
+  };
+  q('#dm-cam-btn')?.addEventListener('click', () => {
+    openSheet('Send Photo', [
+      {
+        label: 'Take Photo',
+        onClick: () => openRetrogramCamera({
+          allowVideo: false,
+          onCapture: ({ file }) => sendDmPhotoFile(file),
+          onLibrary: () => q('#dm-photo')?.click(),
+          onSystemFallback: () => q('#dm-cam-sys')?.click(),
+        }),
+      },
+      { label: 'Photo Library', onClick: () => q('#dm-photo')?.click() },
+    ]);
   });
+  q('#dm-photo')?.addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; sendDmPhotoFile(f); });
+  q('#dm-cam-sys')?.addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; sendDmPhotoFile(f); });
 }
 
 // ---------------------------------------------------------------
@@ -4533,7 +4571,9 @@ async function viewGroupThread(ctx, groupId) {
         <button type="button" class="link-btn" id="grp-reply-x" style="font-size:15px">×</button>
       </div>
       <form class="dm-compose" id="grp-form">
-        <label class="dm-cam" aria-label="Send photo">${ICON.camera}<input type="file" id="grp-photo" accept="image/*" hidden></label>
+        <button type="button" class="dm-cam" id="grp-cam-btn" aria-label="Send photo">${ICON.camera}</button>
+        <input type="file" id="grp-photo" accept="image/*" hidden>
+        <input type="file" id="grp-cam-sys" accept="image/*" capture="environment" hidden>
         <input type="text" id="grp-input" maxlength="1000" placeholder="Message ${esc(group.name)}…" autocomplete="off" enterkeyhint="send">
         <button class="btn sm primary dim" id="grp-send" type="submit">Send</button>
       </form>
@@ -4641,9 +4681,7 @@ async function viewGroupThread(ctx, groupId) {
     inp.focus({ preventScroll: true });
   });
 
-  q('#grp-photo').addEventListener('change', e => {
-    const f = e.target.files[0];
-    e.target.value = '';
+  const sendGrpPhotoFile = f => {
     if (!f) return;
     openDmPhotoPreview(f, group.name, async (blob, caption) => {
       try {
@@ -4654,7 +4692,23 @@ async function viewGroupThread(ctx, groupId) {
         scrollEnd(true);
       } catch (err) { toast(err.message); }
     });
+  };
+  q('#grp-cam-btn')?.addEventListener('click', () => {
+    openSheet('Send Photo', [
+      {
+        label: 'Take Photo',
+        onClick: () => openRetrogramCamera({
+          allowVideo: false,
+          onCapture: ({ file }) => sendGrpPhotoFile(file),
+          onLibrary: () => q('#grp-photo')?.click(),
+          onSystemFallback: () => q('#grp-cam-sys')?.click(),
+        }),
+      },
+      { label: 'Photo Library', onClick: () => q('#grp-photo')?.click() },
+    ]);
   });
+  q('#grp-photo').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; sendGrpPhotoFile(f); });
+  q('#grp-cam-sys')?.addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; sendGrpPhotoFile(f); });
 }
 
 // ---------------------------------------------------------------
@@ -4863,8 +4917,8 @@ async function viewNew(t) {
         <b>Share photos, carousels, or 15s video</b>
         <span class="muted">Select up to 10 photos for a carousel, add music, 16 filters & tags.</span>
         <div style="display:flex;gap:10px;margin-top:8px">
-          <button type="button" class="btn primary" id="pick-lib">Photo / Video Library</button>
-          <button type="button" class="btn" id="pick-cam">Take Photo</button>
+          <button type="button" class="btn primary" id="pick-cam">Open Camera</button>
+          <button type="button" class="btn" id="pick-lib">Photo / Video Library</button>
         </div>
         <div class="picker-pills">
           <span class="picker-pill">Carousels (10)</span>
@@ -5041,7 +5095,26 @@ async function viewNew(t) {
   });
 
   $('#pick-lib').addEventListener('click', () => fileInput.click());
-  $('#pick-cam').addEventListener('click', () => camInput.click());
+  $('#pick-cam').addEventListener('click', () => {
+    openRetrogramCamera({
+      allowVideo: true,
+      onCapture: async ({ file, kind, filter: camFlt }) => {
+        await handlePickedFiles([file]);
+        if (camFlt && camFlt !== 'normal' && FILTERS[camFlt]) {
+          filter = camFlt;
+          if (kind === 'image' && slides[0]) {
+            slides[0].filter = camFlt;
+            activateSlide(0);
+          } else if (kind === 'video') {
+            vidPreview.style.filter = filterToCss(camFlt);
+            buildVideoFilterStrip();
+          }
+        }
+      },
+      onLibrary: () => fileInput.click(),
+      onSystemFallback: () => camInput.click(),
+    });
+  });
   attachAutocomplete($('#caption'), $('#cap-ac'));
 
   const draw = () => {
