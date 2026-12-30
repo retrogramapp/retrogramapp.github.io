@@ -1,22 +1,38 @@
-// Retrogram 2011 iOS 5 Camera & Native Gallery Bridge (v37)
-// - On iOS v3.0+ IPA: drives Apple's live 60fps multi-lens AVFoundation Underlay Engine
-//   behind this HTML/CSS Retrogram Camera UI (so camera UI updates over-the-air forever!)
-// - On older IPAs (v2.3–v2.6): opens standalone native Swift camera VC cleanly
-// - On Safari / Home Screen PWA / Desktop: runs WebRTC getUserMedia camera seamlessly
+// Retrogram Camera (v38) — Instagram-intuitive layout in Retrogram's tactile leather & Polaroid theme
+// - Circular center shutter (tap = photo, hold = 15s video, ∞ Boomerang mode = 1.8s bounce loop)
+// - Bottom white/black bar: Polaroid Gallery thumb | POST (3:4) / STORY (9:16) auto-resizing switcher | Flip camera
+// - Left vertical tool rail: Aa (Text), ∞ (Boomerang/Bounce), ✦ (Filters)
+// - Swipe left/right directly across the viewfinder OR tap filter orbs beside shutter to preview all 16 Retrogram filters!
+// - Backed by Apple's live 60fps multi-lens AVFoundation Underlay Engine on iOS v3.0+ IPA & WebRTC on Safari/Web.
 
-import { FILTERS, filterToCss } from './filters.js?v=37';
+import { FILTERS, filterToCss } from './filters.js?v=38';
 import {
   hasNativeCap, nativePhotosLatestThumb,
   nativeCamStart, nativeCamSetFrame, nativeCamFlip, nativeCamSetMode,
   nativeCamZoom, nativeCamFlash, nativeCamFocus, nativeCamSnap,
   nativeCamRecStart, nativeCamRecStop, nativeCamStop,
-} from './native-bridge.js?v=37';
+} from './native-bridge.js?v=38';
 
-const CAM_FILTERS = ['normal', 'sunday', 'coast', 'honey', 'dusk', 'faded', 'polar', 'ember', 'noir', 'sepia', 'chrome'];
+const ALL_CAM_FILTERS = Object.keys(FILTERS);
+const ORB_PREVIEW_COLORS = {
+  normal: ['#e7dcd0', '#8f725c'],
+  sunday: ['#f5d2a4', '#b4784b'],
+  coast: ['#9ec9de', '#3d6b85'],
+  honey: ['#f3ca7e', '#b57b2e'],
+  dusk: ['#c59fc2', '#5b456d'],
+  faded: ['#d8cfc6', '#7d736b'],
+  polar: ['#c7dde8', '#5c7c92'],
+  ember: ['#e59d78', '#8c3d2b'],
+  noir: ['#b4b4b4', '#262626'],
+  sepia: ['#d9be9c', '#6e4e2e'],
+  chrome: ['#d2d9df', '#4d5d6b'],
+  meadow: ['#b7d6a3', '#49733e'],
+  velvet: ['#cfa3b4', '#69344c'],
+  cinema: ['#a4c2be', '#37585c'],
+  linen: ['#ece3d4', '#9e8d78'],
+  mocha: ['#b89275', '#472c1c'],
+};
 const LAST_THUMB_KEY = 'rg-last-photo-thumb';
-
-// Exact same camera glyph used on the bottom tabbar (#tab-new) so it stays identical on open!
-const TABBAR_CAM_SVG = '<svg viewBox="0 0 24 24"><path class="ic-main" fill-rule="evenodd" d="M8.6 4.3h6.8l1.6 2.6H20a2.1 2.1 0 0 1 2.1 2.1v10.2a2.1 2.1 0 0 1-2.1 2.1H4a2.1 2.1 0 0 1-2.1-2.1V9a2.1 2.1 0 0 1 2.1-2.1h3zM12 8.1a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8zM17.3 8.6h2.6v1.7h-2.6z"/><circle class="ic-main" cx="12" cy="13.5" r="3.7"/><path class="ic-gloss" d="M3.6 9.2A1.4 1.4 0 0 1 5 7.8h14a1.4 1.4 0 0 1 1.4 1.4v2.2c-4.9-1.3-12-1.3-16.8 0z"/><ellipse cx="10.7" cy="12.2" rx="1.3" ry=".85" fill="#fff" opacity=".6"/></svg>';
 
 let pendingNativeResolve = null;
 let pendingSaveResolve = null;
@@ -89,11 +105,6 @@ export function getLatestPhotoThumb() {
   try { return localStorage.getItem(LAST_THUMB_KEY) || ''; } catch { return ''; }
 }
 
-/**
- * Opens the Native iOS PhotoKit Recents & Albums Gallery Picker (v2.5+ IPA).
- * Tile #1 is the Retrogram Camera button; includes full iPhone Photos album switcher.
- * Returns null if not running in the v2.5+ native iOS IPA so callers fall back cleanly.
- */
 export function openNativeGalleryPicker({ allowMulti = true } = {}) {
   const bridge = window.webkit?.messageHandlers?.retrogram;
   if (!bridge || window.__rgNativeGalleryPicker !== true) return null;
@@ -172,59 +183,64 @@ export async function saveMediaToPhotos({ blob, filename = `retrogram-${Date.now
 
 export function openRetrogramCamera({
   allowVideo = true,
-  defaultAspect = '9:16',
+  defaultDest = 'story',
+  defaultAspect = null,
   fallbackThumbUrl = '',
   onCapture = () => {},
   onLibrary = null,
   onCancel = null,
   onSystemFallback = null,
 } = {}) {
-  // On iOS v3.0+ IPA: use our OTA-editable HTML/CSS Retrogram Camera backed by live Apple AVFoundation underlay!
+  const initDest = defaultDest === 'post' ? 'post' : 'story';
+  const initAspect = defaultAspect || (initDest === 'post' ? '3:4' : '9:16');
+
   if (hasNativeCap('underlayCamera')) {
     return openWebCamera({
-      allowVideo, defaultAspect, fallbackThumbUrl,
+      allowVideo, initDest, initAspect, fallbackThumbUrl,
       onCapture, onLibrary, onCancel, onSystemFallback,
       useNativeUnderlay: true,
     });
   }
-  // Backward compatibility for iOS v2.3–v2.6 IPAs
   const bridge = window.webkit?.messageHandlers?.retrogram;
   if (bridge && window.__rgNativeCamera === true) {
     return new Promise(resolve => {
       pendingNativeResolve = res => {
         resolve(res);
         if (!res || res.kind === 'cancel') { onCancel?.(); return; }
-        if (res.kind === 'library') { onLibrary?.(); return; }
+        if (res.kind === 'library') { onLibrary?.(initDest); return; }
         if ((res.kind === 'image' || res.kind === 'video') && res.data) {
           const mime = res.mime || (res.kind === 'video' ? 'video/mp4' : 'image/jpeg');
           const ext = res.kind === 'video' ? 'mp4' : 'jpg';
           const file = base64ToFile(res.data, mime, `retrogram-${Date.now()}.${ext}`);
-          onCapture({ file, kind: res.kind, filter: res.filter || 'normal', aspect: res.aspect || defaultAspect || '9:16' });
+          onCapture({ file, kind: res.kind, filter: res.filter || 'normal', aspect: res.aspect || initAspect, dest: initDest, boomerang: false });
         }
       };
       try {
-        bridge.postMessage({ type: 'openCamera', allowVideo: !!allowVideo, defaultAspect: defaultAspect || '9:16' });
+        bridge.postMessage({ type: 'openCamera', allowVideo: !!allowVideo, defaultAspect: initAspect });
       } catch {
         pendingNativeResolve = null;
-        openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback, useNativeUnderlay: false });
+        openWebCamera({ allowVideo, initDest, initAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback, useNativeUnderlay: false });
         resolve(null);
       }
     });
   }
 
-  return openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback, useNativeUnderlay: false });
+  return openWebCamera({ allowVideo, initDest, initAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback, useNativeUnderlay: false });
 }
 
-function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback, useNativeUnderlay = false }) {
+function openWebCamera({ allowVideo, initDest, initAspect, fallbackThumbUrl, onCapture, onLibrary, onCancel, onSystemFallback, useNativeUnderlay = false }) {
   document.querySelectorAll('.rg-cam, .rg-cam-flash').forEach(el => el.remove());
 
-  let mode = 'photo';
+  let captureDest = initDest === 'post' ? 'post' : 'story'; // 'post' (3:4) | 'story' (9:16)
+  let frameAspect = initAspect || (captureDest === 'post' ? '3:4' : '9:16');
   let facing = 'environment';
-  let flashMode = 'auto';
-  let frameAspect = defaultAspect || '9:16'; // '9:16' (default full-bleed) | '4:5' | '1:1'
-  let showGrid = true;
-  let showFilters = false;
-  let liveFilter = 'normal';
+  let flashMode = 'off';
+  let showGrid = false;
+  let boomerangMode = false;
+  let openTextAfter = false;
+  let showFilterTray = false;
+  let filterIdx = 0;
+  let liveFilter = ALL_CAM_FILTERS[0] || 'normal';
   let zoom = 1;
   let minZoom = 1;
   let maxZoom = useNativeUnderlay ? 6 : 4;
@@ -233,6 +249,7 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
   let hwZoomSupported = false;
   let zoomAnimRaf = 0;
   let dialHideTimer = 0;
+  let fltToastTimer = 0;
   let lastHapticStop = 1;
   let stream = null;
   let recorder = null;
@@ -240,6 +257,7 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
   let recTimer = 0;
   let recStartAt = 0;
   let isRecording = false;
+  let recordingBoomerang = false;
   let closed = false;
   let nativeReady = false;
 
@@ -260,14 +278,14 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     const a = i * 45;
     return `<g class="rg-iris-blade" style="--a:${a}deg">
       <path d="M50,50 C50,24 62,6 88,-24 L126,14 C96,36 74,47 50,50 Z"
-            fill="url(#rg-iris-blade-grad)" stroke="rgba(226,193,162,0.16)" stroke-width="0.65"/>
+            fill="url(#rg-iris-blade-grad)" stroke="rgba(226,193,162,0.14)" stroke-width="0.65"/>
       <path d="M50,50 C50,24 62,6 88,-24" fill="none" stroke="rgba(0,0,0,0.72)" stroke-width="1.05"/>
     </g>`;
   }).join('');
 
   const zoomTicksHtml = Array.from({ length: 31 }, (_, i) => {
     const val = +(1 + i * 0.1).toFixed(1);
-    const maj = Math.abs(val - 1) < 0.01 || Math.abs(val - 1.5) < 0.01 || Math.abs(val - 2) < 0.01 || Math.abs(val - 3) < 0.01 || Math.abs(val - 4) < 0.01;
+    const maj = [1, 1.5, 2, 3, 4].some(s => Math.abs(val - s) < 0.01);
     return `<i class="${maj ? 'maj' : ''}"></i>`;
   }).join('');
 
@@ -278,46 +296,55 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
 
   const flashOnSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>';
   const flashOffSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 9.5 6.8M6.6 10.6 4 14h6l-1 8 5.2-6.9M17.3 11 18 10h-4.5"/><path d="M3 3l18 18"/></svg>';
+  const infSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/></svg>';
+  const sparkleSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.1 6.2L20 10.3l-5.9 2.1L12 18.6l-2.1-6.2L4 10.3l5.9-2.1L12 2zm7 12.5 1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5z"/></svg>';
+  const gridSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>';
+  const flipSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-7.5a5.5 5.5 0 0 0-5.2 3.7"/><path d="M17 4l3 3-3 3"/><path d="M4 17h7.5a5.5 5.5 0 0 0 5.2-3.7"/><path d="M7 20l-3-3 3-3"/></svg>';
 
-  const stageArCls = frameAspect === '1:1' ? ' ar-1x1' : frameAspect === '4:5' ? ' ar-4x5' : '';
-  const arLblInit = frameAspect === '9:16' ? '9:16' : frameAspect;
+  const stageArCls = frameAspect === '3:4' ? ' ar-3x4' : frameAspect === '1:1' ? ' ar-1x1' : frameAspect === '4:5' ? ' ar-4x5' : '';
+  const ringCirc = (2 * Math.PI * 34).toFixed(2);
 
   root.innerHTML = `
-    <div class="rg-cam-top">
-      <button type="button" class="rg-cam-pill icon-only" id="rgc-close" aria-label="Close camera">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-      </button>
-      <div class="rg-cam-capsule">
-        <button type="button" class="rg-cam-cap-btn" id="rgc-flash" aria-label="Flash">
-          <span id="rgc-flash-ico" style="display:inline-flex">${flashOnSvg}</span>
-          <span id="rgc-flash-lbl">Auto</span>
-        </button>
-        <button type="button" class="rg-cam-cap-btn on" id="rgc-grid" aria-label="Toggle grid">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>
-        </button>
-        <button type="button" class="rg-cam-cap-btn ${frameAspect !== '9:16' ? 'on' : ''}" id="rgc-ar" aria-label="Frame aspect ratio">
-          <span id="rgc-ar-lbl">${arLblInit}</span>
-        </button>
-        <button type="button" class="rg-cam-cap-btn" id="rgc-flt-btn" aria-label="Live filters">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9.5" cy="9.5" r="5"/><circle cx="14.5" cy="14.5" r="5"/></svg>
-          <span id="rgc-flt-lbl">Filter</span>
-        </button>
-      </div>
-      <button type="button" class="rg-cam-pill icon-only" id="rgc-flip" aria-label="Flip camera">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10l-2-2m2 2-2 2M17 17H7l2 2m-2-2 2-2"/></svg>
-      </button>
-    </div>
-
-    <div class="rg-cam-rec-pill" id="rgc-rec-pill" hidden>
-      <i class="rg-cam-rec-dot"></i>
-      <span id="rgc-rec-time">00:00 / 00:15</span>
-    </div>
-
     <div class="rg-cam-stage-wrap">
       <div class="rg-cam-stage${stageArCls}" id="rgc-stage">
         <video class="rg-cam-video" id="rgc-video" playsinline autoplay muted></video>
-        <div class="rg-cam-grid" id="rgc-grid-el"></div>
+        <div class="rg-cam-grid" id="rgc-grid-el" hidden></div>
         <div class="rg-cam-focus" id="rgc-focus"></div>
+
+        <!-- Clean Instagram-style Top Bar floating over viewfinder: [×] [⚡] [⊞] -->
+        <div class="rg-cam-top">
+          <button type="button" class="rg-cam-ico-btn" id="rgc-close" aria-label="Close camera">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+          <button type="button" class="rg-cam-ico-btn" id="rgc-flash" aria-label="Flash">
+            <span id="rgc-flash-ico" style="display:inline-flex">${flashOffSvg}</span>
+          </button>
+          <button type="button" class="rg-cam-ico-btn" id="rgc-grid" aria-label="Toggle grid">
+            ${gridSvg}
+          </button>
+        </div>
+
+        <!-- Recording Timer Pill -->
+        <div class="rg-cam-rec-pill" id="rgc-rec-pill" hidden>
+          <i class="rg-cam-rec-dot"></i>
+          <span id="rgc-rec-time">00:00 / 00:15</span>
+        </div>
+
+        <!-- Left Vertical Side Tool Rail (just like Instagram: Aa, ∞ Boomerang, ✦ Filters) -->
+        <div class="rg-cam-side-rail">
+          <button type="button" class="rg-cam-rail-btn" id="rgc-aa" aria-label="Story text mode" title="Text Story">
+            <b>Aa</b>
+          </button>
+          ${allowVideo ? `<button type="button" class="rg-cam-rail-btn" id="rgc-boom" aria-label="Boomerang bounce mode" title="Boomerang">${infSvg}</button>` : ''}
+          <button type="button" class="rg-cam-rail-btn" id="rgc-flt-btn" aria-label="Live filters" title="Filters">
+            ${sparkleSvg}
+          </button>
+        </div>
+
+        <!-- Brief Filter Name Toast on Swipe -->
+        <div class="rg-cam-flt-toast" id="rgc-flt-toast" hidden>Normal</div>
+
+        <!-- Mechanical 8-Blade Iris Shutter -->
         <div class="rg-cam-iris closed" id="rgc-iris">
           <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice">
             <defs>
@@ -332,20 +359,41 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
           </svg>
         </div>
 
-        <div class="rg-cam-zoom-dock" id="rgc-zoom-dock">
-          <div class="rg-cam-zoom-dial" id="rgc-zoom-dial" hidden>
-            <span class="rg-zoom-readout" id="rgc-zoom-readout">1.0×</span>
-            <div class="rg-zoom-ruler-wrap">
-              <div class="rg-zoom-needle"></div>
-              <div class="rg-zoom-ticks" id="rgc-zoom-ticks">${zoomTicksHtml}</div>
+        <!-- Bottom Overlay Cluster inside Viewfinder: Zoom Pill + Circular Shutter + Filter Orbs -->
+        <div class="rg-cam-bottom-hud">
+          <div class="rg-cam-zoom-dock" id="rgc-zoom-dock">
+            <div class="rg-cam-zoom-dial" id="rgc-zoom-dial" hidden>
+              <span class="rg-zoom-readout" id="rgc-zoom-readout">1.0×</span>
+              <div class="rg-zoom-ruler-wrap">
+                <div class="rg-zoom-needle"></div>
+                <div class="rg-zoom-ticks" id="rgc-zoom-ticks">${zoomTicksHtml}</div>
+              </div>
+            </div>
+            <div class="rg-cam-zoom-pill" id="rgc-zoom-pill" aria-label="Zoom — tap or drag smoothly">
+              <button type="button" class="on" data-z="1">1×</button>
+              <button type="button" data-z="1.5">1.5×</button>
+              <button type="button" data-z="2">2×</button>
+              <button type="button" data-z="3">3×</button>
             </div>
           </div>
-          <div class="rg-cam-zoom-pill" id="rgc-zoom-pill" aria-label="Zoom — tap or drag smoothly">
-            <button type="button" class="on" data-z="1">1×</button>
-            <button type="button" data-z="1.5">1.5×</button>
-            <button type="button" data-z="2">2×</button>
-            <button type="button" data-z="3">3×</button>
+
+          <div class="rg-cam-shutter-row">
+            <div class="rg-cam-shutter-spacer"></div>
+            <button type="button" class="rg-cam-circle-shutter" id="rgc-shutter" aria-label="Take photo or hold for video">
+              <svg class="rg-shutter-ring-svg" viewBox="0 0 76 76">
+                <circle class="rg-shutter-track" cx="38" cy="38" r="34"/>
+                <circle class="rg-shutter-prog" id="rgc-ring-prog" cx="38" cy="38" r="34" stroke-dasharray="${ringCirc}" stroke-dashoffset="${ringCirc}"/>
+              </svg>
+              <span class="rg-shutter-core" id="rgc-shutter-core"></span>
+            </button>
+            <div class="rg-cam-orbs" id="rgc-orbs" aria-label="Swipe or tap filters">
+              ${ALL_CAM_FILTERS.slice(1, 9).map(k => {
+                const [c1, c2] = ORB_PREVIEW_COLORS[k] || ['#c99c7a', '#5c3a24'];
+                return `<button type="button" class="rg-cam-orb" data-cf="${k}" title="${FILTERS[k]?.label || k}" style="background:linear-gradient(135deg, ${c1}, ${c2})"><span>${FILTERS[k]?.label || k}</span></button>`;
+              }).join('')}
+            </div>
           </div>
+          <div class="rg-cam-hint" id="rgc-hint">Tap for photo · Hold for video · Swipe for filters</div>
         </div>
 
         <div class="rg-cam-fallback" id="rgc-fallback" hidden>
@@ -359,31 +407,19 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
       </div>
     </div>
 
+    <!-- Optional Expanded 16-Filter Strip -->
     <div class="rg-cam-filters" id="rgc-filters" hidden>
-      ${CAM_FILTERS.map(k => `<button type="button" class="rg-cam-flt-chip ${k === 'normal' ? 'on' : ''}" data-cf="${k}">${FILTERS[k]?.label || k}</button>`).join('')}
+      ${ALL_CAM_FILTERS.map(k => `<button type="button" class="rg-cam-flt-chip ${k === 'normal' ? 'on' : ''}" data-cf="${k}">${FILTERS[k]?.label || k}</button>`).join('')}
     </div>
 
+    <!-- Clean White (Light Mode) / Black (Dark Mode) Bottom Bar: [Gallery] [POST | STORY] [⇄ Flip] -->
     <div class="rg-cam-deck">
-      <div class="rg-cam-rec-bar" id="rgc-rec-bar" hidden><i id="rgc-rec-fill"></i></div>
       <button type="button" class="rg-cam-lib-btn" id="rgc-lib" aria-label="Photo Library">${libBtnInner}</button>
-
-      <div class="rg-cam-shutter-well" id="rgc-shutter-well">
-        <button type="button" class="rg-cam-shutter" id="rgc-shutter" aria-label="Take photo">${TABBAR_CAM_SVG}</button>
+      <div class="rg-cam-dest-rail" id="rgc-dest-rail" role="tablist" aria-label="Capture mode">
+        <button type="button" class="rg-cam-dest-btn ${captureDest === 'post' ? 'on' : ''}" data-dest="post" role="tab" aria-selected="${captureDest === 'post'}">POST</button>
+        <button type="button" class="rg-cam-dest-btn ${captureDest === 'story' ? 'on' : ''}" data-dest="story" role="tab" aria-selected="${captureDest === 'story'}">STORY</button>
       </div>
-
-      ${allowVideo ? `
-        <div class="rg-cam-mode-wrap" id="rgc-mode-wrap">
-          <button type="button" class="rg-cam-mode-ico on" id="rgc-mode-photo" aria-label="Photo mode">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 5h6l1.5 2H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3.5L9 5zm3 4a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z"/></svg>
-          </button>
-          <button type="button" class="rg-cam-mode-track" id="rgc-mode" aria-label="Toggle Photo or Video">
-            <span class="rg-cam-mode-thumb"></span>
-          </button>
-          <button type="button" class="rg-cam-mode-ico" id="rgc-mode-video" aria-label="Video mode">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7zm14 3.2L22 7v10l-5-3.2v-3.6z"/></svg>
-          </button>
-        </div>
-      ` : '<span></span>'}
+      <button type="button" class="rg-cam-flip-btn" id="rgc-flip" aria-label="Flip camera">${flipSvg}</button>
     </div>
   `;
 
@@ -395,20 +431,19 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
   const iris = $('#rgc-iris');
   const focusBox = $('#rgc-focus');
   const shutterBtn = $('#rgc-shutter');
-  const shutterWell = $('#rgc-shutter-well');
-  const modeTrack = $('#rgc-mode');
-  const modePhotoBtn = $('#rgc-mode-photo');
-  const modeVideoBtn = $('#rgc-mode-video');
+  const shutterCore = $('#rgc-shutter-core');
+  const ringProg = $('#rgc-ring-prog');
   const recPill = $('#rgc-rec-pill');
   const recTime = $('#rgc-rec-time');
-  const recBar = $('#rgc-rec-bar');
-  const recFill = $('#rgc-rec-fill');
+  const fltToast = $('#rgc-flt-toast');
+  const hintEl = $('#rgc-hint');
   const fallbackEl = $('#rgc-fallback');
   const zoomDock = $('#rgc-zoom-dock');
   const zoomPill = $('#rgc-zoom-pill');
   const zoomDial = $('#rgc-zoom-dial');
   const zoomReadout = $('#rgc-zoom-readout');
   const zoomTicks = $('#rgc-zoom-ticks');
+  const ringLen = 2 * Math.PI * 34;
 
   const stopStream = () => {
     if (stream) {
@@ -425,14 +460,13 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
       y: Math.round(r.top),
       width: Math.round(r.width),
       height: Math.round(r.height),
-      radius: frameAspect === '9:16' ? 16 : 10,
-      bottomOnly: frameAspect === '9:16',
+      radius: 16,
+      bottomOnly: false,
     });
   };
   const onResizeFrame = () => syncNativeFrame();
   if (useNativeUnderlay) window.addEventListener('resize', onResizeFrame);
 
-  // Pull real latest iPhone Camera Roll photo natively via PhotoKit when running in iOS v3.0+!
   if (hasNativeCap('photokit')) {
     nativePhotosLatestThumb().then(res => {
       if (!closed && res?.ok && res.dataUrl) {
@@ -447,6 +481,7 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     closed = true;
     cancelAnimationFrame(zoomAnimRaf);
     clearTimeout(dialHideTimer);
+    clearTimeout(fltToastTimer);
     clearInterval(recTimer);
     if (useNativeUnderlay) {
       window.removeEventListener('resize', onResizeFrame);
@@ -467,6 +502,63 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     const visualScale = hwZoomSupported ? 1 : zoom;
     video.style.transform = `scaleX(${mirror}) scale(${visualScale.toFixed(3)})`;
     video.style.filter = filterToCss(liveFilter);
+  };
+
+  const flashFilterToast = label => {
+    if (!fltToast) return;
+    fltToast.textContent = label;
+    fltToast.hidden = false;
+    fltToast.classList.remove('show');
+    void fltToast.offsetWidth;
+    fltToast.classList.add('show');
+    clearTimeout(fltToastTimer);
+    fltToastTimer = setTimeout(() => {
+      if (fltToast) { fltToast.classList.remove('show'); fltToast.hidden = true; }
+    }, 950);
+  };
+
+  const selectFilterByName = (key, { announce = true } = {}) => {
+    const idx = ALL_CAM_FILTERS.indexOf(key);
+    filterIdx = idx >= 0 ? idx : 0;
+    liveFilter = ALL_CAM_FILTERS[filterIdx];
+    root.querySelectorAll('[data-cf]').forEach(el => el.classList.toggle('on', el.dataset.cf === liveFilter));
+    $('#rgc-flt-btn')?.classList.toggle('on', showFilterTray || liveFilter !== 'normal');
+    applyVideoTransform();
+    if (announce) flashFilterToast(FILTERS[liveFilter]?.label || liveFilter);
+  };
+
+  const setCaptureDest = nextDest => {
+    if (isRecording) return;
+    captureDest = nextDest === 'post' ? 'post' : 'story';
+    frameAspect = captureDest === 'post' ? '3:4' : '9:16';
+    root.querySelectorAll('.rg-cam-dest-btn').forEach(b => {
+      const on = b.dataset.dest === captureDest;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    stage.classList.toggle('ar-3x4', frameAspect === '3:4');
+    stage.classList.toggle('ar-4x5', frameAspect === '4:5');
+    stage.classList.toggle('ar-1x1', frameAspect === '1:1');
+    if (useNativeUnderlay) {
+      requestAnimationFrame(() => syncNativeFrame());
+      setTimeout(() => syncNativeFrame(), 250);
+    }
+  };
+
+  const syncShutterUI = () => {
+    shutterBtn.classList.toggle('recording', isRecording);
+    shutterBtn.classList.toggle('boomerang', boomerangMode);
+    if (shutterCore) {
+      shutterCore.innerHTML = boomerangMode && !isRecording ? infSvg : '';
+    }
+    if (!isRecording && ringProg) {
+      ringProg.style.strokeDashoffset = String(ringLen);
+    }
+    if (hintEl) {
+      if (isRecording) hintEl.textContent = recordingBoomerang ? 'Capturing Boomerang…' : 'Recording… release to finish';
+      else if (boomerangMode) hintEl.textContent = 'Boomerang ON · Tap for 1.8s bounce loop';
+      else hintEl.textContent = captureDest === 'post' ? 'Post (3:4) · Tap photo · Hold video · Swipe filters' : 'Story (9:16) · Tap photo · Hold video · Swipe filters';
+    }
   };
 
   const formatZoomLabel = z => {
@@ -490,7 +582,6 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
   const applyZoom = (z, { fromScrub = false, animated = false } = {}) => {
     const next = Math.max(minZoom, Math.min(maxZoom, +z || 1));
     zoom = next;
-
     const btns = Array.from(zoomPill.querySelectorAll('button[data-z]'));
     let closest = btns[0], minDiff = 99;
     btns.forEach(b => {
@@ -502,13 +593,11 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
       b.classList.toggle('on', on);
       b.textContent = on ? formatZoomLabel(zoom) : `${b.dataset.z}×`;
     });
-
     if (zoomReadout) zoomReadout.textContent = `${zoom.toFixed(1)}×`;
     if (zoomTicks) {
       const offsetPx = ((zoom - minZoom) / 0.1) * 7.5;
       zoomTicks.style.transform = `translate3d(${(-offsetPx).toFixed(1)}px, 0, 0)`;
     }
-
     if (fromScrub) {
       for (const stop of [0.5, 1, 1.5, 2, 3, 4, 5, 6]) {
         if (Math.abs(zoom - stop) < 0.045 && lastHapticStop !== stop) {
@@ -517,12 +606,10 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
         }
       }
     }
-
     if (useNativeUnderlay && nativeReady) {
       nativeCamZoom(zoom, animated);
       return;
     }
-
     const track = stream?.getVideoTracks?.()[0];
     if (hwZoomSupported && track) {
       const targetHw = Math.min(maxHwZoom, zoom);
@@ -549,10 +636,7 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     zoomAnimRaf = requestAnimationFrame(step);
   };
 
-  const showZoomDial = () => {
-    clearTimeout(dialHideTimer);
-    if (zoomDial) zoomDial.hidden = false;
-  };
+  const showZoomDial = () => { clearTimeout(dialHideTimer); if (zoomDial) zoomDial.hidden = false; };
   const scheduleHideZoomDial = (ms = 850) => {
     clearTimeout(dialHideTimer);
     dialHideTimer = setTimeout(() => { if (zoomDial) zoomDial.hidden = true; }, ms);
@@ -574,7 +658,7 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
       requestAnimationFrame(() => syncNativeFrame());
       const res = await nativeCamStart({
         position: facing === 'user' ? 'front' : 'back',
-        videoMode: mode === 'video',
+        videoMode: false,
         flash: flashMode,
       });
       if (closed) return;
@@ -604,11 +688,7 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     }
     try {
       const constraints = {
-        video: {
-          facingMode: { ideal: facing },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
+        video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: !!withAudio,
       };
       stream = await navigator.mediaDevices.getUserMedia(constraints);
@@ -620,14 +700,10 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
       maxHwZoom = 1;
       try {
         const caps = vTrack?.getCapabilities ? vTrack.getCapabilities() : {};
-        if (caps.zoom && caps.zoom.max > 1.2) {
-          hwZoomSupported = true;
-          maxHwZoom = Math.min(4, caps.zoom.max);
-        }
+        if (caps.zoom && caps.zoom.max > 1.2) { hwZoomSupported = true; maxHwZoom = Math.min(4, caps.zoom.max); }
       } catch {}
       applyZoom(1);
       applyVideoTransform();
-      if (flashMode === 'on' && facing === 'environment' && mode === 'video') applyTorch(true);
       setTimeout(() => { if (!closed) iris.classList.remove('closed'); }, 130);
     } catch (err) {
       if (withAudio) return startCamera({ withAudio: false });
@@ -637,33 +713,6 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
       if (msg && err?.name === 'NotAllowedError') {
         msg.textContent = 'Camera permission was blocked. Enable Camera in Safari / iPhone Settings, or use the system camera.';
       }
-    }
-  };
-
-  const syncShutterUI = () => {
-    const isVid = mode === 'video';
-    shutterWell?.classList.toggle('recording', isVid && isRecording);
-    modeTrack?.classList.toggle('video', isVid);
-    modePhotoBtn?.classList.toggle('on', !isVid);
-    modeVideoBtn?.classList.toggle('on', isVid);
-    if (isVid) {
-      shutterBtn.setAttribute('aria-label', isRecording ? 'Stop recording' : 'Record video');
-      shutterBtn.innerHTML = '<span class="rg-rec-shape"></span>';
-      shutterBtn.classList.toggle('recording', isRecording);
-    } else {
-      shutterBtn.setAttribute('aria-label', 'Take photo');
-      shutterBtn.classList.remove('recording');
-      shutterBtn.innerHTML = TABBAR_CAM_SVG;
-    }
-  };
-
-  const setMode = nextMode => {
-    if (!allowVideo || isRecording || mode === nextMode) return;
-    haptic('light');
-    mode = nextMode;
-    syncShutterUI();
-    if (useNativeUnderlay && nativeReady) {
-      nativeCamSetMode({ videoMode: mode === 'video' });
     }
   };
 
@@ -684,18 +733,16 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
       const res = await nativeCamSnap(frameAspect);
       if (useFrontFlash) flashOverlay.className = 'rg-cam-flash';
       if (closed) return;
-      const chosenFilter = liveFilter;
-      const chosenAspect = frameAspect;
+      const outFilter = liveFilter, outAspect = frameAspect, outDest = captureDest, outText = openTextAfter;
       cleanup();
       if (res?.ok && res.data) {
         const file = base64ToFile(res.data, res.mime || 'image/jpeg', `retrogram-${Date.now()}.jpg`);
-        onCapture({ file, kind: 'image', filter: chosenFilter, aspect: chosenAspect });
+        onCapture({ file, kind: 'image', filter: outFilter, aspect: outAspect, dest: outDest, boomerang: false, openText: outText });
       }
       return;
     }
     if (!stream || !video.videoWidth) return;
     haptic('medium');
-
     const useFrontFlash = facing === 'user' && flashMode === 'on';
     const useRearTorch = facing === 'environment' && flashMode === 'on';
     if (useFrontFlash) {
@@ -710,24 +757,16 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     }
 
     iris.classList.add('closed');
-
-    // Crop cleanly to match the exact viewfinder (full 9:16 default with ZERO black bars!)
     const vw = video.videoWidth, vh = video.videoHeight;
-    const targetRatio = frameAspect === '1:1' ? 1 : frameAspect === '4:5' ? 0.8 : (9 / 16);
+    const targetRatio = frameAspect === '3:4' ? 0.75 : frameAspect === '1:1' ? 1 : frameAspect === '4:5' ? 0.8 : (9 / 16);
     const digitalZoom = hwZoomSupported ? 1 : zoom;
     const srcRatio = vw / vh;
     let cropW, cropH;
-    if (srcRatio > targetRatio) {
-      cropH = vh / digitalZoom;
-      cropW = cropH * targetRatio;
-    } else {
-      cropW = vw / digitalZoom;
-      cropH = cropW / targetRatio;
-    }
+    if (srcRatio > targetRatio) { cropH = vh / digitalZoom; cropW = cropH * targetRatio; }
+    else { cropW = vw / digitalZoom; cropH = cropW / targetRatio; }
     cropW = Math.min(vw, cropW);
     cropH = Math.min(vh, cropH);
-    const sx = (vw - cropW) / 2;
-    const sy = (vh - cropH) / 2;
+    const sx = (vw - cropW) / 2, sy = (vh - cropH) / 2;
 
     const maxLong = 1440;
     const scale = Math.min(1, maxLong / Math.max(cropW, cropH));
@@ -735,15 +774,10 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     const outH = Math.max(480, Math.round(cropH * scale));
 
     const cv = document.createElement('canvas');
-    cv.width = outW;
-    cv.height = outH;
+    cv.width = outW; cv.height = outH;
     const ctx = cv.getContext('2d');
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    if (facing === 'user') {
-      ctx.translate(outW, 0);
-      ctx.scale(-1, 1);
-    }
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    if (facing === 'user') { ctx.translate(outW, 0); ctx.scale(-1, 1); }
     ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, outW, outH);
     rememberLatestPhotoFromCanvas(cv);
 
@@ -751,13 +785,12 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     if (useRearTorch) applyTorch(false);
 
     const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92));
-    const chosenFilter = liveFilter;
-    const chosenAspect = frameAspect;
+    const outFilter = liveFilter, outAspect = frameAspect, outDest = captureDest, outText = openTextAfter;
     setTimeout(() => {
       cleanup();
       if (blob) {
         const file = new File([blob], `retrogram-${Date.now()}.jpg`, { type: 'image/jpeg' });
-        onCapture({ file, kind: 'image', filter: chosenFilter, aspect: chosenAspect });
+        onCapture({ file, kind: 'image', filter: outFilter, aspect: outAspect, dest: outDest, boomerang: false, openText: outText });
       }
     }, 170);
   };
@@ -766,24 +799,31 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     if (!isRecording) return;
     isRecording = false;
     clearInterval(recTimer);
+    recPill.hidden = true;
+    syncShutterUI();
     if (useNativeUnderlay) {
-      syncShutterUI();
-      recPill.hidden = true;
-      recBar.hidden = true;
       nativeCamRecStop();
       return;
     }
     applyTorch(false);
-    syncShutterUI();
-    recPill.hidden = true;
-    recBar.hidden = true;
     if (recorder && recorder.state === 'recording') {
       try { recorder.stop(); } catch {}
     }
   };
 
-  const startRecording = async () => {
-    if (isRecording) return;
+  const startRecording = async ({ isBoomerang = false } = {}) => {
+    if (isRecording || !allowVideo) return;
+    const maxDur = isBoomerang ? 1.8 : 15;
+    recordingBoomerang = isBoomerang;
+
+    const updateProgress = sec => {
+      const pct = Math.min(1, sec / maxDur);
+      if (ringProg) ringProg.style.strokeDashoffset = String((ringLen * (1 - pct)).toFixed(2));
+      recTime.textContent = isBoomerang
+        ? `∞ ${sec.toFixed(1)}s`
+        : `00:${String(Math.min(15, Math.floor(sec))).padStart(2, '0')} / 00:15`;
+    };
+
     if (useNativeUnderlay) {
       if (!nativeReady) return;
       await nativeCamSetMode({ videoMode: true });
@@ -792,45 +832,39 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
         window.__rgNativeCamVideoDone = null;
         isRecording = false;
         clearInterval(recTimer);
-        const chosenFilter = liveFilter;
-        const chosenAspect = frameAspect;
+        const outFilter = liveFilter, outAspect = frameAspect, outDest = captureDest, outBoom = recordingBoomerang;
         cleanup();
         if (res?.ok && res.data) {
           const file = base64ToFile(res.data, res.mime || 'video/mp4', `retrogram-${Date.now()}.mp4`);
-          onCapture({ file, kind: 'video', filter: chosenFilter, aspect: chosenAspect });
+          onCapture({ file, kind: 'video', filter: outFilter, aspect: outAspect, dest: outDest, boomerang: outBoom });
         }
       };
-      const started = await nativeCamRecStart(15);
+      const started = await nativeCamRecStart(Math.ceil(maxDur));
       if (!started?.ok || closed) return;
       isRecording = true;
       recStartAt = Date.now();
       haptic('medium');
       syncShutterUI();
       recPill.hidden = false;
-      recBar.hidden = false;
-      recFill.style.width = '0%';
-      recTime.textContent = '00:00 / 00:15';
+      updateProgress(0);
       recTimer = setInterval(() => {
         const sec = (Date.now() - recStartAt) / 1000;
-        recFill.style.width = `${Math.min(100, (sec / 15) * 100).toFixed(1)}%`;
-        recTime.textContent = `00:${String(Math.min(15, Math.floor(sec))).padStart(2, '0')} / 00:15`;
-        if (sec >= 15) stopRecording();
-      }, 100);
+        updateProgress(sec);
+        if (sec >= maxDur) stopRecording();
+      }, 60);
       return;
     }
+
     if (!stream || typeof MediaRecorder !== 'function') return;
-    if (!stream.getAudioTracks().length) {
+    if (!isBoomerang && !stream.getAudioTracks().length) {
       await startCamera({ withAudio: true });
       if (closed || !stream) return;
     }
     if (flashMode === 'on' && facing === 'environment') applyTorch(true);
 
     const candidates = [
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-      'video/mp4',
-      'video/webm;codecs=vp9,opus',
-      'video/webm;codecs=vp8,opus',
-      'video/webm',
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4',
+      'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
     ];
     const mimeType = candidates.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch { return false; } });
     recChunks = [];
@@ -839,18 +873,16 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     } catch {
       recorder = new MediaRecorder(stream);
     }
-
     recorder.ondataavailable = e => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
     recorder.onstop = () => {
       const rawType = (recorder?.mimeType || mimeType || 'video/mp4').split(';')[0];
       const ext = rawType === 'video/webm' ? 'webm' : 'mp4';
       const blob = new Blob(recChunks, { type: rawType });
-      const chosenFilter = liveFilter;
-      const chosenAspect = frameAspect;
+      const outFilter = liveFilter, outAspect = frameAspect, outDest = captureDest, outBoom = recordingBoomerang;
       cleanup();
       if (blob.size > 2048) {
         const file = new File([blob], `retrogram-${Date.now()}.${ext}`, { type: rawType });
-        onCapture({ file, kind: 'video', filter: chosenFilter, aspect: chosenAspect });
+        onCapture({ file, kind: 'video', filter: outFilter, aspect: outAspect, dest: outDest, boomerang: outBoom });
       }
     };
 
@@ -859,32 +891,23 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     haptic('medium');
     syncShutterUI();
     recPill.hidden = false;
-    recBar.hidden = false;
-    recFill.style.width = '0%';
-    recTime.textContent = '00:00 / 00:15';
-    recorder.start(250);
-
+    updateProgress(0);
+    recorder.start(200);
     recTimer = setInterval(() => {
       const sec = (Date.now() - recStartAt) / 1000;
-      recFill.style.width = `${Math.min(100, (sec / 15) * 100).toFixed(1)}%`;
-      recTime.textContent = `00:${String(Math.min(15, Math.floor(sec))).padStart(2, '0')} / 00:15`;
-      if (sec >= 15) stopRecording();
-    }, 100);
+      updateProgress(sec);
+      if (sec >= maxDur) stopRecording();
+    }, 60);
   };
 
-  // Top controls
-  $('#rgc-close').addEventListener('click', () => {
-    haptic('light');
-    cleanup();
-    onCancel?.();
-  });
+  // Top Controls
+  $('#rgc-close').addEventListener('click', () => { haptic('light'); cleanup(); onCancel?.(); });
   $('#rgc-flash').addEventListener('click', () => {
     haptic('light');
-    flashMode = flashMode === 'auto' ? 'on' : flashMode === 'on' ? 'off' : 'auto';
-    $('#rgc-flash-lbl').textContent = flashMode === 'auto' ? 'Auto' : flashMode === 'on' ? 'On' : 'Off';
+    flashMode = flashMode === 'off' ? 'on' : flashMode === 'on' ? 'auto' : 'off';
     $('#rgc-flash-ico').innerHTML = flashMode === 'off' ? flashOffSvg : flashOnSvg;
-    $('#rgc-flash').classList.toggle('on', flashMode === 'on');
-    $('#rgc-flash').classList.toggle('muted-off', flashMode === 'off');
+    $('#rgc-flash').classList.toggle('on', flashMode !== 'off');
+    flashFilterToast(`Flash: ${flashMode.toUpperCase()}`);
     if (useNativeUnderlay) nativeCamFlash(flashMode);
     else if (isRecording && facing === 'environment') applyTorch(flashMode === 'on');
   });
@@ -894,31 +917,55 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     $('#rgc-grid').classList.toggle('on', showGrid);
     $('#rgc-grid-el').hidden = !showGrid;
   });
-  $('#rgc-ar').addEventListener('click', () => {
+
+  // Left Vertical Side Rail
+  $('#rgc-aa')?.addEventListener('click', () => {
     haptic('light');
-    frameAspect = frameAspect === '9:16' ? '4:5' : frameAspect === '4:5' ? '1:1' : '9:16';
-    $('#rgc-ar-lbl').textContent = frameAspect;
-    $('#rgc-ar').classList.toggle('on', frameAspect !== '9:16');
-    stage.classList.toggle('ar-4x5', frameAspect === '4:5');
-    stage.classList.toggle('ar-1x1', frameAspect === '1:1');
-    if (useNativeUnderlay) {
-      requestAnimationFrame(() => syncNativeFrame());
-      setTimeout(() => syncNativeFrame(), 240);
-    }
+    openTextAfter = !openTextAfter;
+    $('#rgc-aa').classList.toggle('on', openTextAfter);
+    if (openTextAfter && captureDest !== 'story') setCaptureDest('story');
+    flashFilterToast(openTextAfter ? 'Text opens after snap' : 'Text mode off');
   });
-  $('#rgc-flt-btn').addEventListener('click', () => {
+  $('#rgc-boom')?.addEventListener('click', () => {
     haptic('light');
-    showFilters = !showFilters;
-    $('#rgc-flt-btn').classList.toggle('on', showFilters || liveFilter !== 'normal');
-    $('#rgc-filters').hidden = !showFilters;
+    boomerangMode = !boomerangMode;
+    $('#rgc-boom').classList.toggle('on', boomerangMode);
+    syncShutterUI();
+    flashFilterToast(boomerangMode ? '∞ Boomerang ON' : 'Photo / Video');
   });
+  $('#rgc-flt-btn')?.addEventListener('click', () => {
+    haptic('light');
+    showFilterTray = !showFilterTray;
+    $('#rgc-filters').hidden = !showFilterTray;
+    $('#rgc-flt-btn').classList.toggle('on', showFilterTray || liveFilter !== 'normal');
+  });
+
+  // Filter orbs beside shutter + expanded 16-filter strip
+  root.addEventListener('click', e => {
+    const b = e.target.closest('[data-cf]');
+    if (!b) return;
+    e.stopPropagation();
+    haptic('light');
+    selectFilterByName(b.dataset.cf, { announce: true });
+  });
+
+  // Bottom POST | STORY Mode Rail (auto-resizes aspect ratio: POST = 3:4, STORY = 9:16!)
+  $('#rgc-dest-rail').addEventListener('click', e => {
+    const b = e.target.closest('[data-dest]');
+    if (!b || b.dataset.dest === captureDest) return;
+    haptic('light');
+    setCaptureDest(b.dataset.dest);
+    syncShutterUI();
+  });
+
+  // Flip Camera
   $('#rgc-flip').addEventListener('click', async () => {
     if (isRecording) return;
     haptic('light');
     facing = facing === 'environment' ? 'user' : 'environment';
     if (useNativeUnderlay) {
       iris.classList.add('closed');
-      const res = await nativeCamFlip({ videoMode: mode === 'video' });
+      const res = await nativeCamFlip({ videoMode: false });
       if (!closed && res?.ok) {
         hasUltraWide = !!res.hasUltraWide;
         minZoom = res.minZoom || (hasUltraWide ? 0.5 : 1);
@@ -929,28 +976,14 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
       }
       return;
     }
-    startCamera({ withAudio: mode === 'video' });
-  });
-
-  // Live filter chips
-  $('#rgc-filters').addEventListener('click', e => {
-    const b = e.target.closest('[data-cf]');
-    if (!b) return;
-    haptic('light');
-    liveFilter = b.dataset.cf;
-    root.querySelectorAll('.rg-cam-flt-chip').forEach(x => x.classList.toggle('on', x === b));
-    $('#rgc-flt-lbl').textContent = liveFilter === 'normal' ? 'Filter' : (FILTERS[liveFilter]?.label || liveFilter);
-    $('#rgc-flt-btn').classList.toggle('on', showFilters || liveFilter !== 'normal');
-    applyVideoTransform();
+    startCamera({ withAudio: false });
   });
 
   // Smooth Draggable Zoom Pill + Dial Scrubber
   let zDragActive = false, zDragging = false, zStartX = 0, zStartVal = 1, zTapTarget = null;
   zoomDock.addEventListener('pointerdown', e => {
-    zDragActive = true;
-    zDragging = false;
-    zStartX = e.clientX;
-    zStartVal = zoom;
+    e.stopPropagation();
+    zDragActive = true; zDragging = false; zStartX = e.clientX; zStartVal = zoom;
     zTapTarget = e.target.closest('button[data-z]');
     cancelAnimationFrame(zoomAnimRaf);
     try { zoomDock.setPointerCapture(e.pointerId); } catch {}
@@ -958,36 +991,37 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
   zoomDock.addEventListener('pointermove', e => {
     if (!zDragActive) return;
     const dx = e.clientX - zStartX;
-    if (!zDragging && Math.abs(dx) > 6) {
-      zDragging = true;
-      showZoomDial();
-    }
+    if (!zDragging && Math.abs(dx) > 6) { zDragging = true; showZoomDial(); }
     if (zDragging) applyZoom(zStartVal + dx / 68, { fromScrub: true });
   });
   const endZoomDrag = e => {
     if (!zDragActive) return;
     zDragActive = false;
     try { zoomDock.releasePointerCapture(e.pointerId); } catch {}
-    if (zDragging) {
-      scheduleHideZoomDial(850);
-    } else if (zTapTarget) {
-      haptic('light');
-      showZoomDial();
-      animateZoomTo(+zTapTarget.dataset.z);
-      scheduleHideZoomDial(900);
+    if (zDragging) scheduleHideZoomDial(850);
+    else if (zTapTarget) {
+      haptic('light'); showZoomDial(); animateZoomTo(+zTapTarget.dataset.z); scheduleHideZoomDial(900);
     }
-    zDragging = false;
-    zTapTarget = null;
+    zDragging = false; zTapTarget = null;
   };
   zoomDock.addEventListener('pointerup', endZoomDrag);
   zoomDock.addEventListener('pointercancel', endZoomDrag);
 
+  // Stage Gestures: Pinch-to-zoom + Swipe Left/Right to try filters + Tap-to-focus!
   let pinchDist0 = 0, pinchZoom0 = 1;
+  let swX = 0, swY = 0, swTracking = false, didSwipeFilter = false;
   stage.addEventListener('touchstart', e => {
+    if (e.target.closest('button, .rg-cam-zoom-dock, .rg-cam-orbs, .rg-cam-fallback')) return;
     if (e.touches.length === 2) {
+      swTracking = false;
       pinchDist0 = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
       pinchZoom0 = zoom;
       showZoomDial();
+    } else if (e.touches.length === 1) {
+      swX = e.touches[0].clientX;
+      swY = e.touches[0].clientY;
+      swTracking = true;
+      didSwipeFilter = false;
     }
   }, { passive: true });
   stage.addEventListener('touchmove', e => {
@@ -999,10 +1033,22 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
   }, { passive: false });
   stage.addEventListener('touchend', e => {
     if (e.touches.length < 2 && zoomDial && !zoomDial.hidden) scheduleHideZoomDial(750);
+    if (swTracking && e.changedTouches.length === 1) {
+      swTracking = false;
+      const dx = e.changedTouches[0].clientX - swX;
+      const dy = e.changedTouches[0].clientY - swY;
+      if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        didSwipeFilter = true;
+        haptic('light');
+        const nextIdx = (filterIdx + (dx < 0 ? 1 : -1) + ALL_CAM_FILTERS.length) % ALL_CAM_FILTERS.length;
+        selectFilterByName(ALL_CAM_FILTERS[nextIdx], { announce: true });
+      }
+    }
   }, { passive: true });
 
   stage.addEventListener('click', e => {
-    if (e.target.closest('#rgc-zoom-dock, #rgc-fallback')) return;
+    if (didSwipeFilter) { didSwipeFilter = false; return; }
+    if (e.target.closest('button, .rg-cam-zoom-dock, .rg-cam-orbs, .rg-cam-fallback, .rg-cam-top, .rg-cam-side-rail')) return;
     if (zoomDial && !zoomDial.hidden) zoomDial.hidden = true;
     const r = stage.getBoundingClientRect();
     const x = Math.max(36, Math.min(r.width - 36, e.clientX - r.left));
@@ -1018,28 +1064,21 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
     }
   });
 
-  $('#rgc-lib').addEventListener('click', () => {
-    haptic('light');
-    cleanup();
-    onLibrary?.();
-  });
-  $('#rgc-fb-lib').addEventListener('click', () => { cleanup(); onLibrary?.(); });
+  // Gallery & Fallbacks
+  $('#rgc-lib').addEventListener('click', () => { haptic('light'); const d = captureDest; cleanup(); onLibrary?.(d); });
+  $('#rgc-fb-lib').addEventListener('click', () => { const d = captureDest; cleanup(); onLibrary?.(d); });
   $('#rgc-sys').addEventListener('click', () => { cleanup(); onSystemFallback?.(); });
 
-  modePhotoBtn?.addEventListener('click', () => setMode('photo'));
-  modeVideoBtn?.addEventListener('click', () => setMode('video'));
-  modeTrack?.addEventListener('click', () => setMode(mode === 'photo' ? 'video' : 'photo'));
-
+  // Circular Shutter: Tap = Photo (or 1.8s Boomerang), Press & Hold = Video up to 15s!
   let holdTimer = 0, heldForVideo = false;
-  shutterBtn.addEventListener('pointerdown', () => {
-    if (!allowVideo || mode !== 'photo' || isRecording) return;
+  shutterBtn.addEventListener('pointerdown', e => {
+    e.stopPropagation();
+    if (!allowVideo || isRecording || boomerangMode) return;
     heldForVideo = false;
     holdTimer = setTimeout(() => {
       heldForVideo = true;
-      mode = 'video';
-      syncShutterUI();
-      startRecording();
-    }, 360);
+      startRecording({ isBoomerang: false });
+    }, 320);
   });
   const releaseHold = () => {
     clearTimeout(holdTimer);
@@ -1051,14 +1090,12 @@ function openWebCamera({ allowVideo, defaultAspect, fallbackThumbUrl, onCapture,
   shutterBtn.addEventListener('pointerup', releaseHold);
   shutterBtn.addEventListener('pointercancel', releaseHold);
 
-  shutterBtn.addEventListener('click', () => {
+  shutterBtn.addEventListener('click', e => {
+    e.stopPropagation();
     if (heldForVideo) return;
-    if (mode === 'video') {
-      if (isRecording) stopRecording();
-      else startRecording();
-    } else {
-      snapPhoto();
-    }
+    if (isRecording) { stopRecording(); return; }
+    if (boomerangMode && allowVideo) startRecording({ isBoomerang: true });
+    else snapPhoto();
   });
 
   syncShutterUI();

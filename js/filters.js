@@ -549,6 +549,111 @@ export async function compressVideo(file, {
   }
 }
 
+// Render a genuine Forward -> Reverse -> Forward -> Reverse Boomerang / Bounce loop clip!
+export async function renderBoomerangVideo(file, {
+  maxSize = 640,
+  maxClipSec = 2.2,
+  fps = 18,
+  aspect = '9:16',
+  videoBitsPerSecond = 1_800_000,
+  onProgress = null,
+} = {}) {
+  if (!file || typeof MediaRecorder !== 'function' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+    return file;
+  }
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  const mimeType = candidates.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch { return false; } });
+  if (!mimeType) return file;
+
+  const url = URL.createObjectURL(file);
+  const vid = document.createElement('video');
+  vid.playsInline = true;
+  vid.muted = true;
+  vid.preload = 'auto';
+  vid.crossOrigin = 'anonymous';
+  vid.src = url;
+
+  try {
+    await new Promise((res, rej) => {
+      vid.onloadedmetadata = res;
+      vid.onerror = () => rej(new Error('video load error'));
+      setTimeout(() => rej(new Error('timeout')), 6000);
+    });
+    const dur = Math.max(0.4, Math.min(maxClipSec, isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 1.8));
+    const targetRatio = resolveAspectRatio(vid, aspect);
+    const { sx, sy, sw: cropW, sh: cropH } = cropRect(vid, { zoom: 1, x: 0.5, y: 0.5 }, targetRatio);
+    const scale = Math.min(1, maxSize / Math.max(cropW, cropH));
+    const outW = Math.max(240, Math.round((cropW * scale) / 2) * 2);
+    const outH = Math.max(240, Math.round((cropH * scale) / 2) * 2);
+
+    const frameCount = Math.max(8, Math.min(34, Math.round(dur * fps)));
+    const frames = [];
+    for (let i = 0; i < frameCount; i++) {
+      const t = (i / Math.max(1, frameCount - 1)) * Math.max(0.05, dur - 0.04);
+      await new Promise(resolve => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        vid.onseeked = finish;
+        setTimeout(finish, 320);
+        try { vid.currentTime = t; } catch { finish(); }
+      });
+      const fc = document.createElement('canvas');
+      fc.width = outW;
+      fc.height = outH;
+      const fctx = fc.getContext('2d');
+      fctx.drawImage(vid, sx, sy, cropW, cropH, 0, 0, outW, outH);
+      frames.push(fc);
+      if (onProgress) onProgress((i + 1) / (frameCount * 2));
+    }
+    if (frames.length < 4) return file;
+
+    // Build 2 smooth Forward -> Reverse bounce cycles
+    const rev = frames.slice(1, -1).reverse();
+    const seq = [...frames, ...rev, ...frames, ...rev];
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const octx = outCanvas.getContext('2d');
+    const stream = outCanvas.captureStream(fps);
+    const chunks = [];
+    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond });
+    rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    const stopped = new Promise(resolve => { rec.onstop = resolve; rec.onerror = resolve; });
+
+    rec.start(200);
+    const stepMs = Math.round(1000 / fps);
+    for (let i = 0; i < seq.length; i++) {
+      octx.drawImage(seq[i], 0, 0);
+      if (onProgress) onProgress(0.5 + ((i + 1) / seq.length) * 0.48);
+      await new Promise(r => setTimeout(r, stepMs));
+    }
+    if (rec.state === 'recording') rec.stop();
+    await Promise.race([stopped, new Promise(r => setTimeout(r, 2500))]);
+    stream.getTracks().forEach(t => t.stop());
+
+    const cleanMime = mimeType.split(';')[0];
+    const ext = cleanMime === 'video/webm' ? 'webm' : 'mp4';
+    const blob = new Blob(chunks, { type: cleanMime });
+    if (blob.size > 4096) {
+      if (onProgress) onProgress(1);
+      return new File([blob], `boomerang.${ext}`, { type: cleanMime });
+    }
+    return file;
+  } catch {
+    return file;
+  } finally {
+    try { vid.pause(); vid.src = ''; } catch {}
+    URL.revokeObjectURL(url);
+  }
+}
+
 // Approximate CSS filter string for live video playback
 export function filterToCss(name = 'normal') {
   const f = FILTERS[name];

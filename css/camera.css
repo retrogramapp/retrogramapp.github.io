@@ -1,12 +1,13 @@
 /* =============================================================
-   Retrogram 2011 iOS 5 Camera UI (v33)
-   - Balanced 3-part 2011 glossy smoked-espresso top HUD:
-     [ × Close ]   [ ⚡ Auto | ⊞ | 9:16 | ◐ ]   [ ⇄ Flip ]
-   - Full-bleed 9:16 viewfinder by default (ZERO black borders!)
-   - Comfortable, un-cramped 2011 brushed espresso metallic bottom deck
-     with Polaroid-framed latest-photo button, recessed chrome shutter well
-     holding Retrogram's exact 1:1-ish glossy caramel-leather camera button,
-     and a tactile metallic Photo/Video rocker with always-visible icons.
+   Retrogram Instagram-Intuitive Camera UI (v38)
+   - Minimal floating top bar: [× Close]  [⚡ Flash]  [⊞ Grid]
+   - Left vertical side tool rail: [Aa Text]  [∞ Boomerang]  [✦ Filters]
+   - Auto-resizing viewfinder: STORY = full-bleed 9:16 | POST = 3:4
+   - Center circular Retrogram shutter (tap photo, hold video, ∞ bounce)
+     flanked by swipeable/tappable Filter Orbs!
+   - Bottom crisp White (Light) / Black (Dark) bar — exact same height
+     as Home tabbar: [Polaroid Gallery]  [POST | STORY]  [⇄ Flip]
+   - ZERO neon/wireframe outlines anywhere!
    ============================================================= */
 
 .rg-cam {
@@ -21,11 +22,10 @@
   -webkit-user-select: none;
   touch-action: none;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
-  animation: rgCamFadeIn .18s cubic-bezier(.22, 1, .36, 1);
+  animation: rgCamFadeIn .16s cubic-bezier(.22, 1, .36, 1);
 }
 html.ios-standalone .rg-cam { height: 100vh; }
 
-/* Live Native AVFoundation Underlay Mode (iOS v3.0+): transparent stage reveals 60fps Apple multi-lens camera! */
 html.rg-underlay-cam,
 html.rg-underlay-cam body {
   background: transparent !important;
@@ -52,132 +52,7 @@ html.rg-underlay-cam .rg-cam-video {
   to { opacity: 1; }
 }
 
-/* ---------- Top Balanced 2011 Smoked-Leather Glass HUD (floats OVER 9:16 viewfinder!) ---------- */
-.rg-cam-top {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  display: grid;
-  grid-template-columns: 36px 1fr 36px;
-  align-items: center;
-  gap: 8px;
-  padding: calc(var(--top-offset, 0px) + 10px) 12px 20px;
-  background: linear-gradient(180deg, rgba(22, 15, 10, .78) 0%, rgba(16, 11, 8, .34) 68%, rgba(10, 7, 5, 0) 100%);
-  z-index: 10;
-  pointer-events: none;
-}
-
-.rg-cam-top > * { pointer-events: auto; }
-
-/* Glossy 2011 Circular Side Bezel Buttons (Left × Close, Right ⇄ Flip) */
-.rg-cam-pill {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 17px;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #fffaf3;
-  text-shadow: 0 -1px 0 rgba(0, 0, 0, .62);
-  background: var(--sv-btn-bg, linear-gradient(180deg, #d0a482, #a57557 52%, #7d5239));
-  border: 1px solid var(--sv-btn-border, #5c3a24);
-  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .36), 0 2px 7px rgba(0, 0, 0, .5);
-  transition: transform .12s ease, border-color .15s ease, opacity .15s ease;
-  white-space: nowrap;
-}
-.rg-cam-pill:active { transform: scale(.93); }
-.rg-cam-pill.icon-only { width: 36px; height: 34px; padding: 0; border-radius: 10px; }
-.rg-cam-pill.muted-off { opacity: .74; }
-.rg-cam-pill.on {
-  border-color: rgba(255, 246, 235, .82);
-  background: linear-gradient(180deg, #fffaf2, #e8dccb);
-  color: #3b2619;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, .8);
-  box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(0, 0, 0, .48);
-}
-.rg-cam-pill svg { width: 15px; height: 15px; display: block; flex: none; }
-
-/* Unified Center 2011 Leather Segmented Control Capsule (Light Brown in Light Mode, Dark Brown in Dark Mode) */
-.rg-cam-capsule {
-  justify-self: center;
-  display: inline-flex;
-  align-items: center;
-  height: 34px;
-  border-radius: 10px;
-  overflow: hidden;
-  background: var(--sv-btn-bg, linear-gradient(180deg, #d0a482, #a57557 52%, #7d5239));
-  border: 1px solid var(--sv-btn-border, #5c3a24);
-  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .34), 0 3px 9px rgba(0, 0, 0, .52);
-}
-.rg-cam-cap-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 100%;
-  padding: 0 10px;
-  border: 0;
-  border-right: 1px solid rgba(36, 20, 10, .42);
-  box-shadow: inset 1px 0 0 rgba(255, 245, 232, .14);
-  background: transparent;
-  color: rgba(255, 248, 238, .94);
-  font-size: 11.5px;
-  font-weight: 700;
-  text-shadow: 0 -1px 0 rgba(0, 0, 0, .62);
-  white-space: nowrap;
-  transition: background .15s ease, color .15s ease;
-}
-.rg-cam-cap-btn:first-child { box-shadow: none; }
-.rg-cam-cap-btn:last-child { border-right: 0; }
-.rg-cam-cap-btn:active { background: rgba(0, 0, 0, .22); }
-.rg-cam-cap-btn.on {
-  background: linear-gradient(180deg, #fffaf2 0%, #e7dac8 100%);
-  color: #3b2619;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, .75);
-  box-shadow: inset 0 1px 0 #fff;
-}
-.rg-cam-cap-btn.muted-off { opacity: .68; }
-.rg-cam-cap-btn svg { width: 14px; height: 14px; display: block; flex: none; }
-
-/* Recording timer badge */
-.rg-cam-rec-pill {
-  position: absolute;
-  top: calc(var(--top-offset, 0px) + 52px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 11;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 13px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(54, 34, 24, .92), rgba(24, 14, 10, .94));
-  border: 1px solid rgba(242, 218, 192, .3);
-  box-shadow: inset 0 1px 0 rgba(255, 245, 232, .25), 0 3px 10px rgba(0, 0, 0, .58);
-  font-size: 12.5px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: .03em;
-}
-.rg-cam-rec-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #d47269, #a63834 65%, #6e1f1c 100%);
-  box-shadow: 0 0 6px rgba(176, 58, 54, .75);
-  animation: rgRecBlink 1s ease-in-out infinite;
-}
-@keyframes rgRecBlink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: .28; }
-}
-
-/* ---------- Full-Bleed 9:16 Viewfinder Stage (ZERO black borders by default!) ---------- */
+/* ---------- Viewfinder Stage (auto-resizes smoothly: STORY = 9:16, POST = 3:4) ---------- */
 .rg-cam-stage-wrap {
   flex: 1;
   min-height: 0;
@@ -186,7 +61,7 @@ html.rg-underlay-cam .rg-cam-video {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 0;
+  padding-top: var(--top-offset, 0px);
   background: #0a0705;
   overflow: hidden;
 }
@@ -196,29 +71,29 @@ html.rg-underlay-cam .rg-cam-video {
   width: 100%;
   height: 100%;
   max-width: 100%;
-  background: #0d0a08;
+  background: #0e0a08;
   overflow: hidden;
-  border-radius: 0 0 16px 16px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, .6);
-  transition: width .22s cubic-bezier(.22, 1, .36, 1), height .22s cubic-bezier(.22, 1, .36, 1), border-radius .2s ease;
+  border-radius: 16px;
+  transition: width .24s cubic-bezier(.22, 1, .36, 1), height .24s cubic-bezier(.22, 1, .36, 1), aspect-ratio .24s ease;
 }
 
+.rg-cam-stage.ar-3x4 {
+  height: auto;
+  max-height: calc(100% - 8px);
+  max-width: min(100vw, 520px);
+  aspect-ratio: 3 / 4;
+}
 .rg-cam-stage.ar-4x5 {
   height: auto;
-  max-height: 100%;
+  max-height: calc(100% - 8px);
   max-width: min(100vw, 520px);
   aspect-ratio: 4 / 5;
-  border-radius: 10px;
-  border: 1px solid rgba(235, 206, 178, .22);
 }
-
 .rg-cam-stage.ar-1x1 {
   height: auto;
-  max-height: 100%;
+  max-height: calc(100% - 8px);
   max-width: min(100vw, 520px);
   aspect-ratio: 1 / 1;
-  border-radius: 10px;
-  border: 1px solid rgba(235, 206, 178, .22);
 }
 
 .rg-cam-video {
@@ -228,6 +103,135 @@ html.rg-underlay-cam .rg-cam-video {
   display: block;
   transform-origin: center center;
   will-change: transform;
+}
+
+/* Top Minimal Floating Bar: [×]   [⚡]   [⊞] */
+.rg-cam-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px 20px;
+  background: linear-gradient(180deg, rgba(16, 11, 8, .64) 0%, transparent 100%);
+  z-index: 10;
+  pointer-events: none;
+}
+.rg-cam-top > * { pointer-events: auto; }
+
+.rg-cam-ico-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--sv-btn-border, #120b07);
+  background: var(--sv-btn-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .28), 0 2px 8px rgba(0, 0, 0, .42);
+  color: #fffaf3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: transform .12s ease, background .15s ease;
+}
+.rg-cam-ico-btn:active { transform: scale(.91); }
+.rg-cam-ico-btn svg { width: 18px; height: 18px; display: block; }
+.rg-cam-ico-btn.on {
+  background: linear-gradient(180deg, #fffaf2, #e8dccb);
+  border-color: #3b2619;
+  color: #3b2619;
+  box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(0, 0, 0, .38);
+}
+
+/* Left Vertical Side Tool Rail (Aa, ∞ Boomerang, ✦ Filters) */
+.rg-cam-side-rail {
+  position: absolute;
+  left: 12px;
+  top: 42%;
+  transform: translateY(-50%);
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.rg-cam-rail-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--sv-btn-border, #120b07);
+  background: var(--sv-btn-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 246, 235, .26), 0 2px 8px rgba(0, 0, 0, .42);
+  color: #fffaf3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 800;
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, .55);
+  transition: transform .12s ease, background .15s ease;
+}
+.rg-cam-rail-btn:active { transform: scale(.9); }
+.rg-cam-rail-btn svg { width: 18px; height: 18px; display: block; }
+.rg-cam-rail-btn.on {
+  background: linear-gradient(180deg, #fffaf2, #e8dccb);
+  border-color: #3b2619;
+  color: #3b2619;
+  text-shadow: none;
+  box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(0, 0, 0, .42);
+}
+
+/* Recording Timer Badge */
+.rg-cam-rec-pill {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 11;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 13px;
+  border-radius: 14px;
+  background: rgba(20, 14, 10, .86);
+  border: 1px solid #0b0705;
+  box-shadow: inset 0 1px 0 rgba(255, 245, 232, .16), 0 3px 10px rgba(0, 0, 0, .52);
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.rg-cam-rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #d47269, #a63834 65%, #6e1f1c 100%);
+  animation: rgRecBlink 1s ease-in-out infinite;
+}
+@keyframes rgRecBlink { 0%, 100% { opacity: 1; } 50% { opacity: .28; } }
+
+/* Swipe Filter Name Toast */
+.rg-cam-flt-toast {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+  padding: 8px 18px;
+  border-radius: 20px;
+  background: rgba(20, 14, 10, .78);
+  color: #fffaf3;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  pointer-events: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .42);
+}
+.rg-cam-flt-toast.show { animation: rgFltToast .95s ease forwards; }
+@keyframes rgFltToast {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.92); }
+  15%, 70% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(.98); }
 }
 
 /* Classic 3x3 Rule-of-Thirds Grid */
@@ -241,7 +245,7 @@ html.rg-underlay-cam .rg-cam-video {
     linear-gradient(to bottom, transparent 33.2%, rgba(255, 245, 232, .32) 33.2%, rgba(255, 245, 232, .32) 33.6%, transparent 33.6%, transparent 66.4%, rgba(255, 245, 232, .32) 66.4%, rgba(255, 245, 232, .32) 66.8%, transparent 66.8%);
 }
 
-/* Classic 2011 iOS 5 Square Tap-to-Focus Reticle */
+/* Tap-to-Focus Reticle */
 .rg-cam-focus {
   position: absolute;
   width: 68px;
@@ -249,38 +253,20 @@ html.rg-underlay-cam .rg-cam-video {
   margin-left: -34px;
   margin-top: -34px;
   border: 1.8px solid #e7b887;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(0, 0, 0, .35), 0 0 12px rgba(231, 184, 135, .45);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(0, 0, 0, .35);
   pointer-events: none;
   z-index: 4;
   opacity: 0;
 }
-.rg-cam-focus::before,
-.rg-cam-focus::after {
-  content: "";
-  position: absolute;
-  background: #e7b887;
-}
-.rg-cam-focus::before {
-  left: 50%; top: -1px; bottom: -1px; width: 1.6px; margin-left: -0.8px;
-  background: linear-gradient(to bottom, #e7b887 0 6px, transparent 6px calc(100% - 6px), #e7b887 calc(100% - 6px) 100%);
-}
-.rg-cam-focus::after {
-  top: 50%; left: -1px; right: -1px; height: 1.6px; margin-top: -0.8px;
-  background: linear-gradient(to right, #e7b887 0 6px, transparent 6px calc(100% - 6px), #e7b887 calc(100% - 6px) 100%);
-}
-.rg-cam-focus.pulse {
-  animation: rgFocusPulse 1.1s cubic-bezier(.22, 1, .36, 1) forwards;
-}
+.rg-cam-focus.pulse { animation: rgFocusPulse 1.1s cubic-bezier(.22, 1, .36, 1) forwards; }
 @keyframes rgFocusPulse {
-  0% { opacity: 0; transform: scale(1.48); }
-  16% { opacity: 1; transform: scale(1); }
-  32% { opacity: .45; transform: scale(1); }
-  48% { opacity: 1; transform: scale(1); }
+  0% { opacity: 0; transform: scale(1.45); }
+  18% { opacity: 1; transform: scale(1); }
   80% { opacity: .85; transform: scale(1); }
   100% { opacity: 0; transform: scale(.96); }
 }
 
-/* Mathematically Symmetrical 8-Blade 2011 Mechanical Iris Shutter */
+/* Mechanical 8-Blade Iris Shutter */
 .rg-cam-iris {
   position: absolute;
   inset: 0;
@@ -293,16 +279,8 @@ html.rg-underlay-cam .rg-cam-video {
   opacity: 0;
   transition: opacity .2s ease .14s;
 }
-.rg-cam-iris.closed {
-  opacity: 1;
-  transition: opacity .06s ease;
-}
-.rg-cam-iris svg {
-  width: 190%;
-  height: 190%;
-  flex: none;
-  display: block;
-}
+.rg-cam-iris.closed { opacity: 1; transition: opacity .06s ease; }
+.rg-cam-iris svg { width: 190%; height: 190%; flex: none; display: block; }
 .rg-iris-blade {
   transform-origin: 50px 50px;
   transform: rotate(var(--a)) translateY(-58px) rotate(-16deg);
@@ -325,7 +303,6 @@ html.rg-underlay-cam .rg-cam-video {
   transition: transform .13s cubic-bezier(.4, 0, .2, 1), opacity .1s ease;
 }
 
-/* Screen Flash Overlay */
 .rg-cam-flash {
   position: fixed;
   inset: 0;
@@ -338,94 +315,56 @@ html.rg-underlay-cam .rg-cam-video {
 .rg-cam-flash.boom { opacity: .96; transition: none; }
 .rg-cam-flash.blink { opacity: .35; transition: none; }
 
-/* ---------- Tactile 2011 Brushed-Bronze Optical Zoom Pill & Ruler Dial ---------- */
-.rg-cam-zoom-dock {
+/* ---------- Bottom Viewfinder HUD: Zoom + Circular Shutter + Filter Orbs ---------- */
+.rg-cam-bottom-hud {
   position: absolute;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 7;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 8;
+  padding: 22px 12px 12px;
+  background: linear-gradient(0deg, rgba(14, 9, 6, .68) 0%, rgba(14, 9, 6, .24) 68%, transparent 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.rg-cam-zoom-dock {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
   touch-action: none;
 }
-
 .rg-cam-zoom-dial {
-  width: 244px;
+  width: 236px;
   padding: 6px 12px 7px;
   border-radius: 14px;
-  background: linear-gradient(180deg, rgba(64, 46, 34, .92) 0%, rgba(28, 19, 13, .95) 100%);
-  border: 1px solid rgba(235, 206, 178, .34);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, .65), inset 0 1px 0 rgba(255, 246, 235, .28);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: var(--dock-bar-bg);
+  border: 1px solid var(--dock-bar-border);
+  box-shadow: var(--dock-bar-sheen), 0 6px 18px rgba(0, 0, 0, .5);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  animation: rgZoomDialPop .16s cubic-bezier(.22, 1, .36, 1);
+  gap: 4px;
 }
 .rg-cam-zoom-dial[hidden] { display: none; }
-@keyframes rgZoomDialPop {
-  from { opacity: 0; transform: translateY(6px) scale(.94); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.rg-zoom-readout {
-  font-size: 12.5px;
-  font-weight: 800;
-  color: #f6dec5;
-  text-shadow: 0 -1px 0 rgba(0, 0, 0, .7);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: .02em;
-}
-
+.rg-zoom-readout { font-size: 12px; font-weight: 800; color: var(--dock-text); font-variant-numeric: tabular-nums; }
 .rg-zoom-ruler-wrap {
-  position: relative;
-  width: 100%;
-  height: 22px;
-  overflow: hidden;
+  position: relative; width: 100%; height: 20px; overflow: hidden;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
           mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
 }
-
 .rg-zoom-needle {
-  position: absolute;
-  left: 50%;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  margin-left: -1px;
-  background: linear-gradient(180deg, #f3d2b0, #b87e58);
-  border-radius: 1px;
-  z-index: 2;
-  box-shadow: 0 0 6px rgba(235, 194, 152, .7);
+  position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px;
+  background: var(--accent-2); border-radius: 1px; z-index: 2;
 }
-
 .rg-zoom-ticks {
-  position: absolute;
-  left: 50%;
-  top: 4px;
-  display: flex;
-  align-items: flex-end;
-  gap: 7px;
-  height: 15px;
-  will-change: transform;
+  position: absolute; left: 50%; top: 4px; display: flex; align-items: flex-end; gap: 7px; height: 14px; will-change: transform;
 }
-.rg-zoom-ticks i {
-  flex: none;
-  width: 1.5px;
-  height: 7px;
-  background: rgba(255, 245, 232, .36);
-  border-radius: 1px;
-}
-.rg-zoom-ticks i.maj {
-  width: 2px;
-  height: 14px;
-  background: rgba(255, 245, 232, .88);
-}
+.rg-zoom-ticks i { flex: none; width: 1.5px; height: 6px; background: var(--muted); opacity: .5; border-radius: 1px; }
+.rg-zoom-ticks i.maj { width: 2px; height: 13px; background: var(--dock-text); opacity: .9; }
 
 .rg-cam-zoom-pill {
   display: flex;
@@ -433,32 +372,151 @@ html.rg-underlay-cam .rg-cam-video {
   gap: 2px;
   padding: 3px;
   border-radius: 16px;
-  background: var(--dock-bar-bg, linear-gradient(180deg, #fbf9f6, #dfd6c9));
-  border: 1px solid var(--dock-bar-border, #c5b8a6);
-  box-shadow: var(--dock-bar-sheen, inset 0 1px 0 #fff), 0 3px 10px rgba(0, 0, 0, .42);
+  background: var(--dock-bar-bg);
+  border: 1px solid var(--dock-bar-border);
+  box-shadow: var(--dock-bar-sheen), 0 3px 10px rgba(0, 0, 0, .42);
   cursor: ew-resize;
 }
 .rg-cam-zoom-pill button {
   min-width: 34px;
-  height: 25px;
+  height: 24px;
   padding: 0 7px;
-  border-radius: 13px;
+  border-radius: 12px;
   border: 0;
   background: transparent;
-  color: var(--dock-text, #2e2119);
+  color: var(--dock-text);
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  transition: background .14s ease, color .14s ease;
 }
 .rg-cam-zoom-pill button.on {
   background: linear-gradient(var(--pri-hi), var(--pri) 52%, var(--pri-lo));
-  color: var(--pri-text, #fffaf3);
+  color: var(--pri-text);
   text-shadow: var(--pri-text-shadow);
-  box-shadow: var(--pri-inner), 0 1px 3px rgba(0, 0, 0, .35);
+  box-shadow: var(--pri-inner), 0 1px 3px rgba(0, 0, 0, .3);
 }
 
-/* Optional Live Retro Filter Ribbon above the Deck (White in Light Mode, Black in Dark Mode!) */
+/* Circular Shutter + Right Filter Orbs Row */
+.rg-cam-shutter-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 10px;
+}
+.rg-cam-shutter-spacer { min-width: 0; }
+
+.rg-cam-circle-shutter {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform .14s cubic-bezier(.22, 1, .36, 1);
+}
+.rg-cam-circle-shutter:active { transform: scale(.93); }
+.rg-cam-circle-shutter.recording { transform: scale(1.08); }
+
+.rg-shutter-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+.rg-shutter-track {
+  fill: none;
+  stroke: rgba(255, 250, 243, .92);
+  stroke-width: 4;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .48));
+}
+.rg-shutter-prog {
+  fill: none;
+  stroke: #b8423c;
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: stroke-dashoffset .08s linear, opacity .12s ease;
+}
+.rg-cam-circle-shutter.recording .rg-shutter-prog { opacity: 1; }
+.rg-shutter-core {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #fffaf2 0%, #ede3d4 55%, #d9cab7 100%);
+  border: 1px solid rgba(59, 42, 31, .38);
+  box-shadow: inset 0 1px 0 #ffffff, 0 2px 8px rgba(0, 0, 0, .42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #5c3a24;
+  transition: transform .16s ease, background .16s ease;
+}
+.rg-shutter-core svg { width: 26px; height: 26px; }
+.rg-cam-circle-shutter.boomerang .rg-shutter-core {
+  background: linear-gradient(var(--pri-hi), var(--pri) 52%, var(--pri-lo));
+  border-color: var(--pri-border);
+  color: #fffaf3;
+}
+.rg-cam-circle-shutter.recording .rg-shutter-core {
+  transform: scale(.58);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #c45750, #98322d);
+  border-color: #5c1c1a;
+}
+
+/* Swipeable/Tappable Circular Filter Orbs beside Shutter */
+.rg-cam-orbs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 78%, transparent 100%);
+          mask-image: linear-gradient(90deg, #000 0%, #000 78%, transparent 100%);
+}
+.rg-cam-orbs::-webkit-scrollbar { display: none; }
+.rg-cam-orb {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 250, 243, .72);
+  box-shadow: 0 2px 7px rgba(0, 0, 0, .45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  color: #fffaf3;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: -.01em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .82);
+  transition: transform .14s ease, border-color .14s ease;
+}
+.rg-cam-orb:active { transform: scale(.9); }
+.rg-cam-orb.on {
+  border-color: #fffaf3;
+  transform: scale(1.1);
+  box-shadow: 0 0 0 2px var(--accent-2), 0 3px 10px rgba(0, 0, 0, .55);
+}
+
+.rg-cam-hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 248, 238, .8);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .75);
+  letter-spacing: .01em;
+}
+
+/* Optional Expanded 16-Filter Ribbon */
 .rg-cam-filters {
   flex: none;
   display: flex;
@@ -490,49 +548,24 @@ html.rg-underlay-cam .rg-cam-video {
   box-shadow: var(--pri-inner), 0 1px 4px rgba(0, 0, 0, .35);
 }
 
-/* ---------- Bottom Camera Deck — Exact Same Height, Surface & Center Camera Button as Home Tab Bar! ---------- */
+/* ---------- Bottom White (Light) / Black (Dark) Deck — Exact Same Height as Home Tabbar! ---------- */
 .rg-cam-deck {
   flex: none;
   position: relative;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: 44px 1fr 44px;
   align-items: center;
   height: calc(var(--tab, 54px) + var(--tab-safe, env(safe-area-inset-bottom, 0px)));
-  padding: 0 16px var(--tab-safe, env(safe-area-inset-bottom, 0px));
+  padding: 0 14px var(--tab-safe, env(safe-area-inset-bottom, 0px));
   background: var(--dock-bar-bg);
   border-top: 1px solid var(--dock-bar-border);
   box-shadow: var(--dock-bar-sheen), 0 -1px 3px rgba(0, 0, 0, .22);
 }
 
-@keyframes rgCamSideIn {
-  from { opacity: 0; transform: scale(.88); }
-  to { opacity: 1; transform: scale(1); }
-}
-
-/* Video Recording Progress Line along Top Bezel of Deck */
-.rg-cam-rec-bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -1px;
-  height: 3px;
-  background: rgba(255, 255, 255, .14);
-  overflow: hidden;
-}
-.rg-cam-rec-bar i {
-  display: block;
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, #d8a378, #a83c36);
-  transition: width .12s linear;
-}
-
-/* Left: Classic Analog Instant-Print Framed Library Button (displays latest photo!) */
 .rg-cam-lib-btn {
   justify-self: start;
-  position: relative;
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border-radius: 6px;
   padding: 2.5px 2.5px 4.5px;
   overflow: hidden;
@@ -541,170 +574,58 @@ html.rg-underlay-cam .rg-cam-video {
   justify-content: center;
   color: #4b3526;
   background: linear-gradient(180deg, #fffaf2 0%, #ede3d4 100%);
-  border: 1px solid rgba(26, 16, 10, .72);
-  box-shadow: inset 0 1px 0 #ffffff, 0 1px 4px rgba(0, 0, 0, .35);
+  border: 1px solid rgba(26, 16, 10, .62);
+  box-shadow: inset 0 1px 0 #ffffff, 0 1px 4px rgba(0, 0, 0, .3);
   transition: transform .12s ease;
-  animation: rgCamSideIn .18s cubic-bezier(.22, 1, .36, 1);
 }
 .rg-cam-lib-btn:active { transform: scale(.92); }
 .rg-cam-lib-btn svg { width: 18px; height: 18px; }
-.rg-cam-lib-btn img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: 2.5px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .18);
-  display: block;
-}
+.rg-cam-lib-btn img { width: 100%; height: 100%; object-fit: cover; border-radius: 2px; display: block; }
 
-/* Center: Zero extra outer box — holds the EXACT same center Camera button as the Home tab bar! */
-.rg-cam-shutter-well {
-  padding: 0;
-  border-radius: 13px;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: box-shadow .18s ease;
-}
-.rg-cam-shutter-well.recording {
-  box-shadow: 0 0 0 2.5px rgba(176, 58, 54, .92);
-}
-
-.rg-cam-shutter {
-  position: relative;
-  width: 48px;
-  height: 44px;
-  border-radius: 11px;
-  border: 1px solid var(--cam-border);
-  padding: 8px 10px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(var(--cam-hi), var(--cam) 50%, var(--cam-lo));
-  color: #fffaf3;
-  box-shadow: var(--cam-inner), 0 1px 3px rgba(0, 0, 0, .5);
-  transition: transform .1s ease, filter .14s ease;
-}
-.rg-cam-shutter:active {
-  transform: scale(.93);
-  filter: brightness(.92);
-}
-.rg-cam-shutter svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-.rg-cam-shutter svg path,
-.rg-cam-shutter svg circle {
-  filter: var(--cam-glyph-edge);
-}
-.rg-cam-shutter svg .ic-main {
-  fill: var(--cam-glyph);
-}
-.rg-cam-shutter svg .ic-gloss {
-  fill: url(#g-gloss);
-  opacity: .35;
-}
-
-/* Video Mode: Glossy Crimson Jewel inside the exact same 1:1 Caramel Button */
-.rg-cam-shutter .rg-rec-shape {
-  position: relative;
-  z-index: 1;
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 28%, #d47269, #a63834 58%, #6d1f1c 100%);
-  border: 1.5px solid rgba(255, 248, 240, .86);
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, .52), 0 1px 4px rgba(0, 0, 0, .55);
-  transition: border-radius .18s ease, transform .18s ease;
-}
-.rg-cam-shutter.recording .rg-rec-shape {
-  border-radius: 4px;
-  transform: scale(.86);
-}
-
-/* Right: Tactile 2011 iOS 5 Recessed Housing for Photo / Video Switch (BOTH icons ALWAYS visible!) */
-.rg-cam-mode-wrap {
-  justify-self: end;
+/* Center POST | STORY Switcher (just like Instagram!) */
+.rg-cam-dest-rail {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 7px;
+  justify-content: center;
+  gap: 8px;
+}
+.rg-cam-dest-btn {
+  height: 32px;
+  padding: 0 14px;
   border-radius: 16px;
-  background: linear-gradient(180deg, #ded5c9, #f3ede4);
-  border: 1px solid #c2b5a4;
-  box-shadow: inset 0 1px 3px rgba(59, 42, 31, .22), 0 1px 0 #ffffff;
-  animation: rgCamSideIn .18s cubic-bezier(.22, 1, .36, 1);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dock-muted);
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  transition: background .16s ease, color .16s ease, border-color .16s ease;
 }
-[data-theme="dark"] .rg-cam-mode-wrap {
-  background: linear-gradient(180deg, #09090a, #1f1f22);
-  border-color: rgba(255, 255, 255, .12);
-  box-shadow: inset 0 1px 4px rgba(0, 0, 0, .82), 0 1px 0 rgba(255, 255, 255, .08);
+.rg-cam-dest-btn.on {
+  background: linear-gradient(var(--pri-hi), var(--pri) 52%, var(--pri-lo));
+  border-color: var(--pri-border);
+  color: var(--pri-text);
+  text-shadow: var(--pri-text-shadow);
+  box-shadow: var(--pri-inner), 0 1px 4px rgba(0, 0, 0, .28);
 }
 
-.rg-cam-mode-ico {
-  width: 20px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: rgba(74, 52, 38, .44);
+.rg-cam-flip-btn {
+  justify-self: end;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--btn-border);
+  background: linear-gradient(var(--btn-hi), var(--btn-lo));
+  box-shadow: var(--btn-inner), 0 1px 3px rgba(0, 0, 0, .18);
+  color: var(--btn-text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: color .18s ease, transform .16s ease, filter .18s ease;
-}
-[data-theme="dark"] .rg-cam-mode-ico {
-  color: rgba(255, 245, 232, .42);
-}
-.rg-cam-mode-ico svg {
-  width: 15px;
-  height: 15px;
-  display: block;
-}
-.rg-cam-mode-ico.on {
-  color: #5c3a24;
-  transform: scale(1.06);
-}
-[data-theme="dark"] .rg-cam-mode-ico.on {
-  color: #fff6e8;
-  filter: drop-shadow(0 0 4px rgba(226, 175, 132, .5));
-}
-
-.rg-cam-mode-track {
-  position: relative;
-  width: 40px;
-  height: 22px;
-  border-radius: 11px;
   padding: 0;
-  border: 1px solid var(--pri-border);
-  background: linear-gradient(180deg, var(--pri-lo) 0%, var(--pri) 100%);
-  box-shadow: inset 0 2px 4px rgba(40, 20, 8, .55), 0 1px 0 rgba(255, 255, 255, .75);
+  transition: transform .12s ease;
 }
-[data-theme="dark"] .rg-cam-mode-track {
-  border-color: rgba(242, 218, 192, .22);
-  background: linear-gradient(180deg, #1b120c 0%, #3d2a1e 100%);
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 245, 232, .12);
-}
-.rg-cam-mode-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: linear-gradient(180deg, #fffaf2 0%, #e0d3c2 55%, #b9a792 100%);
-  border: 1px solid #1e1510;
-  box-shadow: inset 0 1px 0 #ffffff, 0 1px 4px rgba(0, 0, 0, .75);
-  transition: transform .2s cubic-bezier(.22, 1, .36, 1);
-}
-.rg-cam-mode-track.video .rg-cam-mode-thumb {
-  transform: translateX(18px);
-}
+.rg-cam-flip-btn:active { transform: scale(.9) rotate(45deg); }
+.rg-cam-flip-btn svg { width: 19px; height: 19px; display: block; }
 
 /* Fallback card when browser denies camera or has no camera */
 .rg-cam-fallback {
