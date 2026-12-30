@@ -496,15 +496,15 @@ body.dm-screen main#view {
 }
 .ptr-bar.active .mini-spin { animation: spin .72s linear infinite; }
 
-/* ---------- Bottom tab bar ---------- */
+/* ---------- Bottom tab bar (exact same crisp White/Black bar & height as Camera deck!) ---------- */
 .tabbar {
   position: fixed; inset: auto 0 0 0; z-index: 20;
   height: calc(var(--tab) + var(--tab-safe));
   padding-bottom: var(--tab-safe);
   display: flex; justify-content: center;
-  background: var(--noise), linear-gradient(var(--tab-hi), var(--tab-lo));
-  border-top: 1px solid var(--bar-edge);
-  box-shadow: var(--bar-sheen), 0 -1px 3px rgba(0,0,0,.2);
+  background: var(--dock-bar-bg);
+  border-top: 1px solid var(--dock-bar-border);
+  box-shadow: var(--dock-bar-sheen), 0 -1px 3px rgba(0,0,0,.22);
 }
 .tabbar a {
   position: relative;

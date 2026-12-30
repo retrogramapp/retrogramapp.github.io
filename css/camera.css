@@ -490,18 +490,23 @@ html.rg-underlay-cam .rg-cam-video {
   box-shadow: var(--pri-inner), 0 1px 4px rgba(0, 0, 0, .35);
 }
 
-/* ---------- Classic 2011 iOS 5 Bottom Camera Deck (Crisp Warm White in Light Mode, Sleek Black in Dark Mode!) ---------- */
+/* ---------- Bottom Camera Deck — Exact Same Height, Surface & Center Camera Button as Home Tab Bar! ---------- */
 .rg-cam-deck {
   flex: none;
   position: relative;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  height: calc(68px + var(--tab-safe, env(safe-area-inset-bottom, 0px)));
+  height: calc(var(--tab, 54px) + var(--tab-safe, env(safe-area-inset-bottom, 0px)));
   padding: 0 16px var(--tab-safe, env(safe-area-inset-bottom, 0px));
   background: var(--dock-bar-bg);
   border-top: 1px solid var(--dock-bar-border);
-  box-shadow: var(--dock-bar-sheen), 0 -4px 16px rgba(0, 0, 0, .35);
+  box-shadow: var(--dock-bar-sheen), 0 -1px 3px rgba(0, 0, 0, .22);
+}
+
+@keyframes rgCamSideIn {
+  from { opacity: 0; transform: scale(.88); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 /* Video Recording Progress Line along Top Bezel of Deck */
@@ -526,48 +531,46 @@ html.rg-underlay-cam .rg-cam-video {
 .rg-cam-lib-btn {
   justify-self: start;
   position: relative;
-  width: 46px;
-  height: 46px;
-  border-radius: 7px;
-  padding: 3px 3px 5px;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  padding: 2.5px 2.5px 4.5px;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
   color: #4b3526;
   background: linear-gradient(180deg, #fffaf2 0%, #ede3d4 100%);
-  border: 1px solid rgba(26, 16, 10, .85);
-  box-shadow: inset 0 1px 0 #ffffff, 0 2px 7px rgba(0, 0, 0, .65);
+  border: 1px solid rgba(26, 16, 10, .72);
+  box-shadow: inset 0 1px 0 #ffffff, 0 1px 4px rgba(0, 0, 0, .35);
   transition: transform .12s ease;
+  animation: rgCamSideIn .18s cubic-bezier(.22, 1, .36, 1);
 }
 .rg-cam-lib-btn:active { transform: scale(.92); }
-.rg-cam-lib-btn svg { width: 20px; height: 20px; }
+.rg-cam-lib-btn svg { width: 18px; height: 18px; }
 .rg-cam-lib-btn img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 3px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .2);
+  border-radius: 2.5px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .18);
   display: block;
 }
 
-/* Center: Recessed Shutter Well sitting cleanly inside the White (Light) / Black (Dark) Deck */
+/* Center: Zero extra outer box — holds the EXACT same center Camera button as the Home tab bar! */
 .rg-cam-shutter-well {
-  padding: 4px;
-  border-radius: 15px;
-  background: linear-gradient(180deg, #d7cec2, #f5f0e8);
-  border: 1px solid #bfb3a2;
-  box-shadow: inset 0 2px 4px rgba(59, 42, 31, .26), 0 1px 0 #ffffff;
-  transition: border-color .18s ease, box-shadow .18s ease;
-}
-[data-theme="dark"] .rg-cam-shutter-well {
-  background: linear-gradient(180deg, #060607, #222224);
-  border-color: rgba(255, 255, 255, .14);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, .92), 0 1px 0 rgba(255, 255, 255, .08);
+  padding: 0;
+  border-radius: 13px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: box-shadow .18s ease;
 }
 .rg-cam-shutter-well.recording {
-  border-color: rgba(182, 61, 57, .9);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, .9), 0 0 10px rgba(176, 58, 54, .5);
+  box-shadow: 0 0 0 2.5px rgba(176, 58, 54, .92);
 }
 
 .rg-cam-shutter {
@@ -575,46 +578,36 @@ html.rg-underlay-cam .rg-cam-video {
   width: 48px;
   height: 44px;
   border-radius: 11px;
-  border: 1px solid var(--cam-border, #4a2d1b);
-  padding: 0;
+  border: 1px solid var(--cam-border);
+  padding: 8px 10px;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(180deg, var(--cam-hi, #d5ab8a) 0%, var(--cam, #a07155) 50%, var(--cam-lo, #6e4730) 100%);
+  background: linear-gradient(var(--cam-hi), var(--cam) 50%, var(--cam-lo));
   color: #fffaf3;
-  box-shadow: var(--cam-inner, inset 0 1px 0 rgba(255, 245, 235, .52)), 0 2px 6px rgba(0, 0, 0, .62);
+  box-shadow: var(--cam-inner), 0 1px 3px rgba(0, 0, 0, .5);
   transition: transform .1s ease, filter .14s ease;
-}
-.rg-cam-shutter::after {
-  content: "";
-  position: absolute;
-  left: 1px;
-  right: 1px;
-  top: 1px;
-  height: 46%;
-  border-radius: 9px 9px 4px 4px;
-  background: linear-gradient(180deg, rgba(255, 250, 243, .3), rgba(255, 250, 243, .04));
-  pointer-events: none;
 }
 .rg-cam-shutter:active {
   transform: scale(.93);
   filter: brightness(.92);
 }
 .rg-cam-shutter svg {
-  position: relative;
-  z-index: 1;
-  width: 25px;
-  height: 25px;
+  width: 100%;
+  height: 100%;
   display: block;
 }
+.rg-cam-shutter svg path,
+.rg-cam-shutter svg circle {
+  filter: var(--cam-glyph-edge);
+}
 .rg-cam-shutter svg .ic-main {
-  fill: url(#g-cream);
-  filter: drop-shadow(0 -1px 0 rgba(66, 36, 18, .85));
+  fill: var(--cam-glyph);
 }
 .rg-cam-shutter svg .ic-gloss {
   fill: url(#g-gloss);
-  opacity: .38;
+  opacity: .35;
 }
 
 /* Video Mode: Glossy Crimson Jewel inside the exact same 1:1 Caramel Button */
@@ -645,6 +638,7 @@ html.rg-underlay-cam .rg-cam-video {
   background: linear-gradient(180deg, #ded5c9, #f3ede4);
   border: 1px solid #c2b5a4;
   box-shadow: inset 0 1px 3px rgba(59, 42, 31, .22), 0 1px 0 #ffffff;
+  animation: rgCamSideIn .18s cubic-bezier(.22, 1, .36, 1);
 }
 [data-theme="dark"] .rg-cam-mode-wrap {
   background: linear-gradient(180deg, #09090a, #1f1f22);
