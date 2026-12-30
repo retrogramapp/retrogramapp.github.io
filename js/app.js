@@ -1,14 +1,19 @@
-import { api, DEMO } from './api.js?v=33';
-import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=33';
+import { api, DEMO } from './api.js?v=34';
+import { APP_NAME, APP_VERSION, TAGLINE, VAPID_PUBLIC_KEY } from './config.js?v=34';
 import {
   FILTERS, ASPECT_PRESETS, defaultEdits, loadImage, renderFrame, renderSquare, resolveAspectRatio,
   canvasToBlob, compressCanvas, makeThumbCanvas, compressVideo, cropRect, filterToCss, renderVideoPoster,
-} from './filters.js?v=33';
-import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=33';
+} from './filters.js?v=34';
+import { fastImgSrc, hydrateCachedImages, prefetchUrls } from './media-cache.js?v=34';
 import {
   openRetrogramCamera, openNativeGalleryPicker, getLatestPhotoThumb,
   rememberLatestPhotoFromCanvas, saveMediaToPhotos,
-} from './camera.js?v=33';
+} from './camera.js?v=34';
+import {
+  getNativeManifest, hasNativeCap,
+  nativePhotosListAlbums, nativePhotosGetAssets, nativePhotosExportAsset,
+  nativeGetLocation, nativeSetBadgeCount, nativeReloadApp, nativeOpenSettings,
+} from './native-bridge.js?v=34';
 
 let newStudioCtrl = null;
 let latestUserPhotoUrl = '';
@@ -1233,6 +1238,19 @@ function buildPlaceCandidates(geo) {
 }
 
 async function detectUserLocations({ askGps = true } = {}) {
+  if (askGps && hasNativeCap('location')) {
+    try {
+      const nat = await nativeGetLocation();
+      if (nat?.ok) {
+        cachedUserCoords = { lat: nat.lat, lon: nat.lon };
+        if (Array.isArray(nat.places) && nat.places.length) {
+          cachedNearbyPlaces = nat.places;
+          return nat.places;
+        }
+      }
+    } catch {}
+  }
+
   let lat = cachedUserCoords?.lat ?? null;
   let lon = cachedUserCoords?.lon ?? null;
 
@@ -3130,6 +3148,7 @@ async function checkDirectBadge() {
     const b = $('#direct-badge');
     b.hidden = !n;
     b.textContent = n > 9 ? '9+' : String(n);
+    nativeSetBadgeCount(n);
   } catch {}
 }
 
@@ -5534,6 +5553,21 @@ async function viewNew(t) {
 
   const openNativeOrWebLibrary = async ({ allowMulti = true, targetDest = null } = {}) => {
     pendingGalleryDest = targetDest;
+    // 1. iOS v3.0+ Headless PhotoKit -> Retrogram OTA Leather & Polaroid Gallery!
+    if (hasNativeCap('photokit') && typeof window.__rgOpenHeadlessPhotoKit === 'function') {
+      const pkRes = await window.__rgOpenHeadlessPhotoKit({ allowMulti });
+      if (pkRes) {
+        if (pkRes.kind === 'camera') {
+          launchCameraOverlay(returnTabIdx, { defaultDest: targetDest || 'post', defaultAspect: '9:16' });
+        } else if (pkRes.kind === 'files' && pkRes.files?.length) {
+          if (targetDest) { dest = targetDest; syncDestUI(); }
+          await handlePickedFiles(pkRes.files, { keepDest: !!targetDest });
+        }
+        pendingGalleryDest = null;
+        return;
+      }
+    }
+    // 2. Older iOS v2.5/v2.6 standalone Swift Gallery Picker
     const nativeRes = await openNativeGalleryPicker({ allowMulti });
     if (nativeRes) {
       if (nativeRes.kind === 'camera') {
@@ -6322,11 +6356,22 @@ async function viewEdit(t) {
           </div>`).join('')}</div>
       </div>` : ''}
     <div class="card form">
+      ${getNativeManifest() ? `
+        <div class="muted" style="font-size:12px;text-align:center;margin-bottom:6px">
+          Retrogram Web <b>${esc(APP_VERSION)}</b> · iOS Engine <b>v${esc(getNativeManifest().version)}</b>
+        </div>
+        <button type="button" class="btn wide" id="native-ota-reload">Reload Latest Web Update</button>
+      ` : ''}
       <button class="btn wide" id="open-legal">Terms & Privacy</button>
       <button class="btn wide" id="logout">Log out</button>
       ${DEMO ? '<button class="btn wide danger" id="reset-demo">Reset demo data</button>' : ''}
     </div>`)) return;
 
+  $('#native-ota-reload')?.addEventListener('click', () => {
+    haptic('light');
+    toast('Checking for latest update…');
+    nativeReloadApp({ clearCache: true });
+  });
   $('#edit-invite')?.addEventListener('click', openInviteFriendsModal);
   $('#avatar-preview').addEventListener('click', () => $('#avatar-file').click());
   $('#bio').addEventListener('input', e => { $('#bio-cnt').textContent = `${e.target.value.length} / 150`; });
@@ -6877,10 +6922,190 @@ async function viewSignup(t) {
   document.title = TAGLINE ? `${APP_NAME}: ${TAGLINE}` : APP_NAME;
   const verEl = $('#ver-tag');
   if (verEl) verEl.textContent = APP_VERSION;
+  // OTA-Editable Retrogram Leather & Polaroid Gallery powered by Real Native iOS PhotoKit (v3.0+ IPA)!
+  const b64ToFileLocal = (b64, mime, name) => {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], name, { type: mime });
+  };
+
+  const openHeadlessPhotoKitGallery = ({ allowMulti = true } = {}) => new Promise(resolve => {
+    let settled = false;
+    const done = res => { if (!settled) { settled = true; closeModal(); resolve(res); } };
+
+    let albums = [{ id: 'recents', title: 'Recents', count: 0, coverDataUrl: '' }];
+    let activeAlbum = albums[0];
+    let items = [];
+    let hasMore = false;
+    let loading = true;
+    let albumsOpen = false;
+    let multiMode = false;
+    let selectedIds = [];
+    let denied = false;
+
+    const fmtDur = sec => {
+      const s = Math.max(1, Math.round(sec || 0));
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    };
+
+    const card = openModalCard(`
+      <div class="gal-leather-bar">
+        <button type="button" class="gal-bar-btn" id="pk-cancel">Cancel</button>
+        <button type="button" class="gal-bar-btn" id="pk-album-btn">Recents ▾</button>
+        ${allowMulti ? '<button type="button" class="gal-bar-btn" id="pk-right-btn">Multiple</button>' : '<span style="width:52px"></span>'}
+      </div>
+      <div class="gal-body">
+        <div class="gal-album-menu" id="pk-album-menu" hidden></div>
+        <div class="gal-grid" id="pk-grid">${spinner()}</div>
+        <div id="pk-more-wrap" hidden><button type="button" class="btn wide" id="pk-more-btn">Load More Photos</button></div>
+      </div>`, { onClose: () => { if (!settled) { settled = true; resolve({ kind: 'cancel' }); } } });
+    card.classList.add('gal-card');
+
+    const albumBtn = $('#pk-album-btn', card);
+    const rightBtn = $('#pk-right-btn', card);
+    const albumMenu = $('#pk-album-menu', card);
+    const gridEl = $('#pk-grid', card);
+    const moreWrap = $('#pk-more-wrap', card);
+    const moreBtn = $('#pk-more-btn', card);
+
+    const syncRightBtn = () => {
+      if (!rightBtn) return;
+      if (!multiMode) rightBtn.textContent = 'Multiple';
+      else rightBtn.textContent = selectedIds.length ? `Next (${selectedIds.length})` : 'Done';
+    };
+
+    const renderGrid = () => {
+      if (denied) {
+        gridEl.innerHTML = `
+          <button type="button" class="gal-tile cam-tile" id="pk-cam-tile">${ICON.camera}<span>Camera</span></button>
+          <div style="grid-column:span 2;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:8px">
+            <b style="font-size:13px">Photos Access Needed</b>
+            <small class="muted">Allow Photos in iPhone Settings to browse Recents &amp; Albums.</small>
+            <button type="button" class="btn sm primary" id="pk-settings">Open Settings</button>
+          </div>`;
+        moreWrap.hidden = true;
+        return;
+      }
+      gridEl.innerHTML = `
+        <button type="button" class="gal-tile cam-tile" id="pk-cam-tile">${ICON.camera}<span>Camera</span></button>
+        ${items.map(it => {
+          const selIdx = selectedIds.indexOf(it.id);
+          const showBadge = multiMode && it.kind === 'image';
+          return `<button type="button" class="gal-tile" data-pk-id="${esc(it.id)}" data-pk-kind="${esc(it.kind)}">
+            <img src="${it.thumbDataUrl}" alt="">
+            ${it.kind === 'video' ? `<span class="gal-dur">${fmtDur(it.duration)}</span>` : ''}
+            ${showBadge ? `<span class="gal-sel-badge ${selIdx >= 0 ? 'on' : ''}">${selIdx >= 0 ? selIdx + 1 : ''}</span>` : ''}
+          </button>`;
+        }).join('')}`;
+      moreWrap.hidden = !hasMore;
+    };
+
+    const renderAlbums = () => {
+      albumBtn.textContent = `${activeAlbum.title} ▾`;
+      albumMenu.hidden = !albumsOpen;
+      if (!albumsOpen) return;
+      albumMenu.innerHTML = albums.map(a => `
+        <button type="button" class="gal-album-row ${a.id === activeAlbum.id ? 'on' : ''}" data-alb-id="${esc(a.id)}">
+          ${a.coverDataUrl ? `<img src="${a.coverDataUrl}" alt="">` : '<span style="width:36px;height:36px;border-radius:5px;background:var(--line);flex:none"></span>'}
+          <span><b>${esc(a.title)}</b><small>${a.count.toLocaleString()} items</small></span>
+        </button>`).join('');
+    };
+
+    const loadAssets = async (append = false) => {
+      loading = true;
+      if (!append) gridEl.innerHTML = spinner();
+      else { moreBtn.disabled = true; moreBtn.textContent = 'Loading…'; }
+      const res = await nativePhotosGetAssets({ albumId: activeAlbum.id, offset: append ? items.length : 0, limit: 30, mediaType: 'all' });
+      loading = false;
+      if (moreBtn) { moreBtn.disabled = false; moreBtn.textContent = 'Load More Photos'; }
+      if (!res?.ok) { denied = true; renderGrid(); return; }
+      denied = false;
+      items = append ? [...items, ...(res.items || [])] : (res.items || []);
+      hasMore = !!res.hasMore;
+      renderGrid();
+    };
+
+    const exportAndFinish = async ids => {
+      if (!ids.length) return;
+      gridEl.innerHTML = `${spinner()}<p class="muted" style="grid-column:1/-1;text-align:center;font-size:12px">Preparing media…</p>`;
+      moreWrap.hidden = true;
+      const files = [];
+      for (let i = 0; i < ids.length; i++) {
+        const exp = await nativePhotosExportAsset({ assetId: ids[i], maxEdge: 1440 });
+        if (exp?.ok && exp.data) {
+          const ext = exp.kind === 'video' ? 'mp4' : 'jpg';
+          files.push(b64ToFileLocal(exp.data, exp.mime || (exp.kind === 'video' ? 'video/mp4' : 'image/jpeg'), `retrogram-pk-${Date.now()}-${i}.${ext}`));
+        }
+      }
+      if (files.length) done({ kind: 'files', files });
+      else done({ kind: 'cancel' });
+    };
+
+    $('#pk-cancel', card)?.addEventListener('click', () => done({ kind: 'cancel' }));
+    albumBtn?.addEventListener('click', () => { haptic('light'); albumsOpen = !albumsOpen; renderAlbums(); });
+    albumMenu?.addEventListener('click', ev => {
+      const row = ev.target.closest('[data-alb-id]');
+      if (!row) return;
+      const found = albums.find(a => a.id === row.dataset.albId);
+      if (!found) return;
+      haptic('light');
+      activeAlbum = found;
+      albumsOpen = false;
+      renderAlbums();
+      loadAssets(false);
+    });
+    rightBtn?.addEventListener('click', () => {
+      haptic('light');
+      if (!multiMode) { multiMode = true; selectedIds = []; syncRightBtn(); renderGrid(); return; }
+      if (!selectedIds.length) { multiMode = false; syncRightBtn(); renderGrid(); return; }
+      exportAndFinish(selectedIds);
+    });
+    moreBtn?.addEventListener('click', () => { if (!loading && hasMore) loadAssets(true); });
+    gridEl?.addEventListener('click', ev => {
+      if (ev.target.closest('#pk-settings')) { nativeOpenSettings(); return; }
+      if (ev.target.closest('#pk-cam-tile')) { haptic('light'); done({ kind: 'camera' }); return; }
+      const tile = ev.target.closest('[data-pk-id]');
+      if (!tile) return;
+      const aid = tile.dataset.pkId, kind = tile.dataset.pkKind;
+      haptic('light');
+      if (multiMode && kind === 'image') {
+        const idx = selectedIds.indexOf(aid);
+        if (idx >= 0) selectedIds.splice(idx, 1);
+        else if (selectedIds.length < 10) selectedIds.push(aid);
+        syncRightBtn();
+        renderGrid();
+        return;
+      }
+      exportAndFinish([aid]);
+    });
+
+    (async () => {
+      const albRes = await nativePhotosListAlbums();
+      if (albRes?.ok && Array.isArray(albRes.albums) && albRes.albums.length) {
+        albums = albRes.albums;
+        activeAlbum = albums[0];
+        renderAlbums();
+      }
+      await loadAssets(false);
+    })();
+  });
+  window.__rgOpenHeadlessPhotoKit = openHeadlessPhotoKitGallery;
+
   // Top-left "+" Create Menu (Post: Recents + Native Albums + Camera Tile #1 | Story: Retrogram 9:16 Camera)
   const openPostGalleryFlow = async () => {
     stopAllMusic();
-    // 1. Native iOS v2.5 IPA: launch real PhotoKit Recents & Albums picker with Camera as Tile #1!
+    // 1. Native iOS v3.0+ IPA: OTA-editable Retrogram Leather & Polaroid Gallery powered by real PhotoKit!
+    if (hasNativeCap('photokit')) {
+      const pkRes = await openHeadlessPhotoKitGallery({ allowMulti: true });
+      if (pkRes?.kind === 'camera') {
+        newStudioCtrl?.openCamera(activeTabIdx, { defaultDest: 'post', defaultAspect: '9:16' });
+      } else if (pkRes?.kind === 'files' && pkRes.files?.length) {
+        await newStudioCtrl?.loadPickedFiles(pkRes.files, { targetDest: 'post' });
+      }
+      return;
+    }
+    // 2. Older Native iOS v2.5/v2.6 IPA: standalone Swift PhotoKit picker
     const nativeRes = await openNativeGalleryPicker({ allowMulti: true });
     if (nativeRes) {
       if (nativeRes.kind === 'camera') {
@@ -6890,7 +7115,7 @@ async function viewSignup(t) {
       }
       return;
     }
-    // 2. Web / Home Screen PWA: Tactile Retrogram Post Picker (Camera Tile #1 + Recent Photos + Native Albums)
+    // 3. Web / Home Screen PWA: Tactile Retrogram Post Picker (Camera Tile #1 + Recent Photos + Native Albums)
     const lastLocal = getLatestPhotoThumb();
     const tiles = [];
     if (lastLocal) tiles.push({ thumb: lastLocal, full: lastLocal, isLocal: true });
@@ -7184,6 +7409,25 @@ async function viewSignup(t) {
       go(String(e.data.url).replace(/^#/, ''));
     }
   });
+
+  // Native iOS v3.0+ App Lifecycle & retrogram:// Deep Links
+  window.__rgAppLifecycle = ev => {
+    if (ev?.state === 'background') {
+      pauseActiveMusic();
+    } else if (ev?.state === 'foreground' && api.currentUser()) {
+      checkDirectBadge();
+      checkActivity();
+      preloadDirectInbox();
+    }
+  };
+  window.__rgDeepLink = ev => {
+    const raw = String(ev?.url || '').trim();
+    if (!raw) return;
+    let target = raw;
+    if (target.startsWith('retrogram://')) target = '/' + target.slice('retrogram://'.length).replace(/^\/+/, '');
+    else if (target.includes('#/')) target = target.slice(target.indexOf('#/') + 1);
+    if (target.startsWith('/')) go(target);
+  };
 
   // Keep Direct unread badge, preloaded Direct Inbox, & Live In-App Banners active across the app
   let globalDmUnsub = null;

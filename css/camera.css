@@ -25,6 +25,28 @@
 }
 html.ios-standalone .rg-cam { height: 100vh; }
 
+/* Live Native AVFoundation Underlay Mode (iOS v3.0+): transparent stage reveals 60fps Apple multi-lens camera! */
+html.rg-underlay-cam,
+html.rg-underlay-cam body {
+  background: transparent !important;
+  background-image: none !important;
+}
+html.rg-underlay-cam .topbar,
+html.rg-underlay-cam main#view,
+html.rg-underlay-cam .tabbar,
+html.rg-underlay-cam .demo-banner,
+html.rg-underlay-cam .offline-banner {
+  visibility: hidden !important;
+}
+html.rg-underlay-cam .rg-cam,
+html.rg-underlay-cam .rg-cam-stage-wrap,
+html.rg-underlay-cam .rg-cam-stage {
+  background: transparent !important;
+}
+html.rg-underlay-cam .rg-cam-video {
+  visibility: hidden !important;
+}
+
 @keyframes rgCamFadeIn {
   from { opacity: 0; }
   to { opacity: 1; }
